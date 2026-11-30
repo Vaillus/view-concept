@@ -15,6 +15,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+from . import launch
 from .agents import AGENTS, detect
 from .context import ROLES, build
 from .notes import notes_dir, write_note
@@ -423,6 +424,16 @@ def cmd_request(a: argparse.Namespace) -> None:
         raise SessionError(f"no session {a.slug!r}")
     s.write_request(sys.stdin.read() if a.file == "-" else Path(a.file).read_text("utf-8"))
     print(f"request transcript written: {s.request_path}")
+
+
+def cmd_handoff(a: argparse.Namespace) -> None:
+    text = ""
+    if a.transcript:
+        text = sys.stdin.read() if a.transcript == "-" else Path(a.transcript).read_text("utf-8")
+    got = launch.handoff(a.skill, a.request, a.repo or "", text)
+    where = f"in {got['folder']}" if got.get("folder") else "in no repository"
+    print(f"handed off: the session host starts /{a.skill} {where}")
+    print(f"the session will appear at {launch.host()}/")
 
 
 def cmd_pr(a: argparse.Namespace) -> None:
@@ -1015,6 +1026,20 @@ def main() -> None:
         "file", help="a Markdown file, one `## User` or `## Agent` heading per message, or -"
     )
     q.set_defaults(fn=cmd_request)
+
+    q = sub.add_parser(
+        "handoff",
+        help="start the session on the session host (VIEW_CONCEPT_HOST) instead of here",
+    )
+    q.add_argument("skill", choices=launch.SKILLS)
+    q.add_argument("request", help="the user's request, verbatim")
+    q.add_argument("--repo", help="the repo root, for a skill that works in a repository")
+    q.add_argument(
+        "--transcript",
+        help="the conversation that led to the request: a Markdown file, one `## User` or "
+        "`## Agent` heading per message, or -",
+    )
+    q.set_defaults(fn=cmd_handoff)
 
     q = sub.add_parser("pr", help="record the session's PR link, for the page to show")
     q.add_argument("slug")

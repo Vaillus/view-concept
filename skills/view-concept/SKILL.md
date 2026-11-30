@@ -92,6 +92,34 @@ files: the plan in a scratchpad file, the prose in chat.
 
 ### Setup
 
+**On a computer with a session host**, the session is not created here. The
+**session host** is the machine whose server holds the sessions and runs
+their agents; a computer hands its requests off to it when its
+`VIEW_CONCEPT_HOST` holds the host's page address. Check first: `echo
+"$VIEW_CONCEPT_HOST"`. Empty: this machine keeps its own sessions, go on
+below. An address: run no `new`, and hand the request off:
+
+```bash
+view-concept handoff view-concept "<the user's request, verbatim>" \
+    [--repo <repo root>] [--transcript <file>]
+```
+
+`--repo` when the explanation is about the code of a repository (a `--kind
+code` session); `--transcript` when the request follows a conversation: the
+file is the request transcript described below. The host starts an agent on
+this skill, in its own clone of the repository, on the branch and at the
+commit this computer pushed when there is one. Tell the user the address the
+command prints, where the session appears within a minute, and stop: that
+agent drives the session, and you arm no comment channel. When the command
+refuses (uncommitted changes, a branch not pushed, no clone on the host),
+give the user its message as it is and stop; commit or push nothing
+yourself. A request to resume an existing session gets the same answer: its
+agent runs on the host.
+
+A request that ends with `[request transcript: <path>]` was handed off to
+this machine: leave that bracket out of the initial request, and pass
+`<path>` to `view-concept request` right after `new`.
+
 Run it before anything else, even when the request is already scoped: the
 questions and the drawing live in the page, so the page must exist first.
 The slug is a short kebab-case name of the concept.

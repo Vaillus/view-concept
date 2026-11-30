@@ -7,7 +7,7 @@
    a session navigates this tab. « + » starts a new feature in a project: the server
    opens a terminal there and starts the agent on a skill, in auto mode. From the tap on
    Start until the agent opens the session, the launch shows under its project as a
-   pending launch, on every page: « starting », then « not started · check the Mac » once
+   pending launch, on every page: « starting », then « not started · check its terminal » once
    the server's PENDING_FOR went by; × removes it. The server drops it when the first
    session of its project created after it appears.
 
@@ -90,7 +90,7 @@
   function pendingItem(l) {
     const stale = (Date.now() - Date.parse(l.at)) / 1000 >= pendingFor;
     return h("div", { class: "sb-item sb-pending" + (stale ? " stale" : ""), title: `${l.skill} · ${l.request}` },
-      h("span", { class: "sb-title", text: `${stale ? "not started · check the Mac" : "starting"} · ${l.request}` }),
+      h("span", { class: "sb-title", text: `${stale ? "not started · check its terminal" : "starting"} · ${l.request}` }),
       h("button", { class: "sb-add", title: "Remove", text: "×", onclick: async (e) => {
         e.stopPropagation();
         launches = launches.filter((x) => x.id !== l.id);

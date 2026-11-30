@@ -61,6 +61,27 @@ prerequisite.
 
 ## Setup
 
+**On a computer with a session host**, the session is not created here. The
+**session host** is the machine whose server holds the sessions and runs
+their agents; a computer hands its requests off to it when its
+`VIEW_CONCEPT_HOST` holds the host's page address. Check first: `echo
+"$VIEW_CONCEPT_HOST"`. Empty: this machine keeps its own sessions, go on
+below. An address: run no `new`, and hand the request off:
+
+```bash
+view-concept handoff review-docs "<the user's request, verbatim>" --repo <repo root>
+```
+
+The host starts an agent on this skill, in its own clone of the repository,
+on the branch and at the commit this computer pushed, where it makes the
+review's branch and worktree. Tell the user the address the command prints,
+where the session appears within a minute, and stop: that agent drives the
+session, and you arm no comment channel. When the command refuses
+(uncommitted changes, a branch not pushed, no clone on the host), give the
+user its message as it is and stop; commit or push nothing yourself. A
+request to resume an existing session gets the same answer: its agent runs
+on the host.
+
 The slug is a short kebab-case name of the scope (`install-docs`). The
 review works on a branch of its own, `docs/<slug>`, made from `main`, in a
 worktree next to the repo, the folder `<repo>-<slug>` (for the repo
