@@ -68,8 +68,24 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         task.cancel()
 
 
+# The pages and their scripts and styles are checked with the server at each load: with no
+# such header a browser reuses its copy for a time it chooses, and a home-screen app
+# keeps showing the page of before an update.
+FRESH = {"Cache-Control": "no-cache"}
+
+
+class FreshStaticFiles(StaticFiles):
+    """The static files, each sent with `FRESH` (an unchanged file still costs only a
+    304: the browser sends back the ETag it has)."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(FRESH)
+        return response
+
+
 app = FastAPI(title="view-concept", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.mount("/static", FreshStaticFiles(directory=STATIC), name="static")
 
 
 def get_session(slug: str) -> Session:
@@ -89,7 +105,7 @@ def health() -> dict[str, bool]:
 
 @app.get("/")
 def home() -> FileResponse:
-    return FileResponse(STATIC / "home.html")
+    return FileResponse(STATIC / "home.html", headers=FRESH)
 
 
 # The home-screen app: the page added to a phone's home screen opens from its own icon,
@@ -162,7 +178,7 @@ def push_unsubscribe(body: UnsubscribeIn) -> dict[str, bool]:
 @app.get("/s/{slug}")
 def session_page(slug: str) -> FileResponse:
     get_session(slug)
-    return FileResponse(STATIC / "session.html")
+    return FileResponse(STATIC / "session.html", headers=FRESH)
 
 
 @app.get("/api/sessions")
@@ -259,6 +275,23 @@ def launch_session(body: LaunchIn) -> dict[str, Any]:
         raise HTTPException(400, str(e)) from e
     pending = launch.add_pending(folder, body.request, body.skill)
     return {"command": line, "folder": folder, "launch": pending}
+
+
+@app.post("/api/s/{slug}/resume")
+def resume_session(slug: str) -> dict[str, str]:
+    """« Resume agent »: start a new agent conversation on the session's skill, in a
+    terminal window of this machine, for a session no agent listens to (launch.py)."""
+    s = get_session(slug)
+    try:
+        if s.is_listening():
+            raise SessionError("an agent already listens to this session")
+        plan = s.read_plan()
+        line = launch.resume_command(str(plan.get("workflow", "")), slug)
+        folder = launch.resume_folder(str(plan.get("repo") or ""))
+        launch.open_terminal(folder, line)
+    except SessionError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"command": line, "folder": folder}
 
 
 @app.get("/api/launches")

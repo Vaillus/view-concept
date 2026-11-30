@@ -190,3 +190,16 @@ def test_handoff_needs_a_host_and_a_repo_for_a_code_skill(monkeypatch):
     assert launch.host() == "https://host.example:8444"
     with pytest.raises(SessionError, match="--repo"):
         launch.handoff("build-feature", "x")
+
+
+def test_resume_starts_the_skill_on_the_session(tmp_path, monkeypatch):
+    line = launch.resume_command("build-feature", "tailnet-gate")
+    assert line == "claude --permission-mode auto '/build-feature resume the session tailnet-gate'"
+    with pytest.raises(SessionError):
+        launch.resume_command("explain", "x")
+    monkeypatch.setattr(launch, "WORKDIR", tmp_path / "workdir")
+    # A session with no repository runs in the work folder; a repository must be here.
+    assert launch.resume_folder("") == str(tmp_path / "workdir")
+    assert launch.resume_folder(str(tmp_path)) == str(tmp_path)
+    with pytest.raises(SessionError, match="not on this machine"):
+        launch.resume_folder("/Users/someone/code/shop")
