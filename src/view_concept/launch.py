@@ -14,6 +14,12 @@ PENDING_FOR seconds went by (the page reads `at`). It gives way to the first ses
 created in that project after it; × removes it. The pending launches live in
 <home>/launches.json, for every page of the server.
 
+« Resume agent », in the page of a session no agent listens to, starts a new agent
+conversation on the session's skill in the same way (`resume_command`), in the
+session's repository: the skill opens the session again and arms its comment channel.
+It adds no pending launch, since no session is created: the page's listening mark
+turns on when the agent's watch starts.
+
 The terminal window is a Ghostty window on a Mac, and elsewhere a window of a tmux
 session (`VIEW_CONCEPT_TMUX`, "view-concept" by default, created when missing), which a
 machine with no screen can open: `tmux attach -t view-concept` shows the agents.
@@ -114,6 +120,28 @@ def command(skill: str, request: str, worktree: str = "", transcript: Path | Non
         prompt += f" [request transcript: {transcript}]"
     args.append(prompt)
     return shlex.join(args)
+
+
+def resume_command(skill: str, slug: str) -> str:
+    """The shell line that starts Claude Code on `skill` to take an existing session up
+    again, in auto mode."""
+    if skill not in SKILLS:
+        raise SessionError(f"unknown skill {skill!r}; one of {', '.join(SKILLS)}")
+    prompt = f"/{skill} resume the session {slug}"
+    return shlex.join(["claude", "--permission-mode", PERMISSION_MODE, prompt])
+
+
+def resume_folder(repo: str) -> str:
+    """Where the agent that resumes a session runs: the session's repository, or the
+    work folder for a session with none. Refused when the repository is not on this
+    machine (a session copied from another computer keeps that computer's path)."""
+    if not repo:
+        return str(workdir())
+    if not Path(repo).is_dir():
+        raise SessionError(
+            f"the session's repository, {repo}, is not on this machine: its agent cannot run here"
+        )
+    return repo
 
 
 def open_terminal(folder: str, line: str) -> None:

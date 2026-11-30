@@ -261,6 +261,23 @@ def launch_session(body: LaunchIn) -> dict[str, Any]:
     return {"command": line, "folder": folder, "launch": pending}
 
 
+@app.post("/api/s/{slug}/resume")
+def resume_session(slug: str) -> dict[str, str]:
+    """« Resume agent »: start a new agent conversation on the session's skill, in a
+    terminal window of this machine, for a session no agent listens to (launch.py)."""
+    s = get_session(slug)
+    try:
+        if s.is_listening():
+            raise SessionError("an agent already listens to this session")
+        plan = s.read_plan()
+        line = launch.resume_command(str(plan.get("workflow", "")), slug)
+        folder = launch.resume_folder(str(plan.get("repo") or ""))
+        launch.open_terminal(folder, line)
+    except SessionError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"command": line, "folder": folder}
+
+
 @app.get("/api/launches")
 def launches() -> dict[str, Any]:
     """The pending launches, and after how many seconds one reads « not started »."""

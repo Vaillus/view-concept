@@ -362,10 +362,38 @@ function renderListening() {
   // The narrow layout shows the dot alone (the listening dot).
   l.replaceChildren(el("span", { class: "l-dot", text: state.listening ? "●" : "○" }),
     el("span", { class: "l-text", text: state.listening ? " Agent listening" : " Agent not listening" }));
+  renderResume();
   renderBatchIndicator();
 }
+
+/* « Resume agent » shows while no agent listens: it has the server start a new agent
+   conversation on the session's skill, in a terminal of the server's machine. After a
+   click it reads « starting… » until the agent's watch starts, or RESUME_WAIT went by
+   (the agent did not start: the button comes back). */
+const RESUME_WAIT = 120000;
+let resumeAsked = 0;
+function renderResume() {
+  const b = $("#resume");
+  const waiting = Date.now() - resumeAsked < RESUME_WAIT;
+  b.hidden = !!state.listening;
+  b.disabled = waiting;
+  b.textContent = waiting ? "starting…" : "Resume agent";
+}
+$("#resume").addEventListener("click", async () => {
+  resumeAsked = Date.now();
+  renderResume();
+  setTimeout(renderResume, RESUME_WAIT + 100);
+  try {
+    await postJSON(`/api/s/${SLUG}/resume`, {});
+    toast("An agent is starting for this session; it listens within a minute", 6000);
+  } catch (e) {
+    resumeAsked = 0;
+    renderResume();
+    toast(`Could not resume: ${e.message}`, 8000);
+  }
+});
 // What a successful send says when no watch reads it: the batch waits in the inbox.
-const NOT_LISTENING = "The agent isn't listening: write anything in the terminal and it will read this batch";
+const NOT_LISTENING = "The agent isn't listening: write anything in its terminal, or « Resume agent », and it will read this batch";
 const sentToast = (msg) => toast(state.listening ? msg : NOT_LISTENING, state.listening ? 3000 : 8000);
 
 /* The phase the banner shows: the one the agent declared, or the derived phase when a

@@ -329,6 +329,24 @@ def test_focus_counts_the_open_pages(client):
     assert client.post("/api/focus/missing").status_code == 404
 
 
+def test_resume_starts_an_agent_for_a_session_nobody_listens_to(
+    client, session, tmp_path, monkeypatch
+):
+    opened = []
+    monkeypatch.setattr(server.launch, "open_terminal", lambda *a: opened.append(a))
+    monkeypatch.setattr(server.launch, "WORKDIR", tmp_path / "workdir")
+    r = client.post("/api/s/kv-cache/resume")
+    assert r.status_code == 200
+    line = "claude --permission-mode auto '/view-concept resume the session kv-cache'"
+    assert opened == [(str(tmp_path / "workdir"), line)]
+    # While a watch runs for the session, a second agent is refused.
+    session.write_heartbeat()
+    r = client.post("/api/s/kv-cache/resume")
+    assert r.status_code == 400 and "already listens" in r.json()["detail"]
+    assert len(opened) == 1
+    assert client.post("/api/s/missing/resume").status_code == 404
+
+
 def test_launch_opens_a_terminal_in_the_project(client, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(server.launch, "open_terminal", lambda *a: opened.append(a))
