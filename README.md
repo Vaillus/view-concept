@@ -111,6 +111,12 @@ The page also opens on a phone, through [Tailscale](https://tailscale.com), on a
 
 Details in [`docs/reference.md`](docs/reference.md#from-the-phone).
 
+## From several devices
+
+To read and comment from a computer and a tablet alike, keep the sessions on one machine that stays on, the **session host**: its server holds every session and runs every agent, and each device opens its page through Tailscale. On the computer, `export VIEW_CONCEPT_HOST=https://<host>.<tailnet>.ts.net:8444`: a skill called there starts its session on the host, in the host's clone of the repository, at the commit you pushed.
+
+Details in [`docs/reference.md`](docs/reference.md#a-session-host).
+
 ## Further reading
 
 - [`docs/reference.md`](docs/reference.md): commands, session files, page controls, publishing, configuration.

@@ -342,6 +342,30 @@ def test_launch_opens_a_terminal_in_the_project(client, tmp_path, monkeypatch):
     assert r.status_code == 400 and len(opened) == 1
 
 
+def test_a_handoff_starts_the_agent_in_the_host_clone(client, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(server.launch, "open_terminal", lambda *a: opened.append(a))
+    monkeypatch.setattr(server.launch, "find_clone", lambda remote: tmp_path / "shop")
+    monkeypatch.setattr(server.launch, "checkout", lambda clone, branch, commit: clone / branch)
+    monkeypatch.setattr(server.launch, "TRANSCRIPTS", tmp_path / "launches")
+    monkeypatch.setattr(server.launch, "WORKDIR", tmp_path / "workdir")
+    body = {"remote": "git@github.com:me/shop.git", "branch": "feat", "commit": "abc"}
+    body |= {"request": "add a gate", "transcript": "## User\n\nadd a gate"}
+    r = client.post("/api/launch", json=body)
+    assert r.status_code == 200 and r.json()["folder"] == str(tmp_path / "shop" / "feat")
+    folder, line = opened[0]
+    assert folder == str(tmp_path / "shop" / "feat")
+    saved = next((tmp_path / "launches").iterdir())
+    assert saved.read_text() == "## User\n\nadd a gate"
+    assert line.endswith(f"[request transcript: {saved}]'")
+    # An explanation handed off from outside a repository runs in the work folder.
+    r = client.post("/api/launch", json={"skill": "view-concept", "request": "explain the gate"})
+    assert r.status_code == 200 and r.json()["launch"]["project"] == ""
+    assert opened[1][0] == str(tmp_path / "workdir")
+    # A code skill needs a repository.
+    assert client.post("/api/launch", json={"request": "x"}).status_code == 400
+
+
 def test_a_pending_launch_shows_until_its_session_exists(client, tmp_path, monkeypatch):
     monkeypatch.setattr(server.launch, "open_terminal", lambda *a: None)
     rows: list[dict] = []

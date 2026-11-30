@@ -218,10 +218,16 @@ async def focus(slug: str) -> dict[str, int]:
 
 
 class LaunchIn(BaseModel):
-    project: str
+    project: str = ""
     request: str
     skill: str = launch.SKILLS[0]
     worktree: str = ""
+    # A handoff from another computer (launch.py): the repository by its remote, at the
+    # branch and commit that computer pushed, and the conversation that led to the request.
+    remote: str = ""
+    branch: str = ""
+    commit: str = ""
+    transcript: str = ""
 
 
 @app.get("/api/skills")
@@ -233,13 +239,26 @@ def skills() -> list[str]:
 def launch_session(body: LaunchIn) -> dict[str, Any]:
     """Start a new agent session in a project: a terminal window opens there and starts
     Claude Code on the skill, in auto mode. From now until the agent opens the session,
-    every page's sidebar shows it as a pending launch (launch.py)."""
+    every page's sidebar shows it as a pending launch (launch.py). The page names the
+    project by its folder; a handoff names it by `remote`, and the agent starts in this
+    machine's clone of it, on `branch`; a view-concept launch may name neither, and runs
+    in no repository."""
     try:
-        line = launch.command(body.skill, body.request, body.worktree)
-        launch.open_terminal(body.project, line)
+        if body.remote:
+            folder = str(launch.checkout(launch.find_clone(body.remote), body.branch, body.commit))
+        elif body.project:
+            folder = body.project
+        elif body.skill == "view-concept":
+            folder = ""
+        else:
+            raise SessionError(f"{body.skill} works in a repository: name a project")
+        transcript = launch.save_transcript(body.transcript) if body.transcript.strip() else None
+        line = launch.command(body.skill, body.request, body.worktree, transcript)
+        launch.open_terminal(folder or str(launch.workdir()), line)
     except SessionError as e:
         raise HTTPException(400, str(e)) from e
-    return {"command": line, "launch": launch.add_pending(body.project, body.request, body.skill)}
+    pending = launch.add_pending(folder, body.request, body.skill)
+    return {"command": line, "folder": folder, "launch": pending}
 
 
 @app.get("/api/launches")
