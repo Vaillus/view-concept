@@ -329,6 +329,16 @@ def test_focus_counts_the_open_pages(client):
     assert client.post("/api/focus/missing").status_code == 404
 
 
+def test_the_page_and_its_files_are_checked_at_each_load(client):
+    for path in ("/", "/s/kv-cache", "/static/app.js", "/static/app.css"):
+        r = client.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+    # An unchanged file costs a 304.
+    etag = client.get("/static/app.js").headers["etag"]
+    r = client.get("/static/app.js", headers={"If-None-Match": etag})
+    assert r.status_code == 304 and r.headers["cache-control"] == "no-cache"
+
+
 def test_resume_starts_an_agent_for_a_session_nobody_listens_to(
     client, session, tmp_path, monkeypatch
 ):

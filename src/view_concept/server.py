@@ -68,8 +68,24 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         task.cancel()
 
 
+# The pages and their scripts and styles are checked with the server at each load: with no
+# such header a browser reuses its copy for a time it chooses, and a home-screen app
+# keeps showing the page of before an update.
+FRESH = {"Cache-Control": "no-cache"}
+
+
+class FreshStaticFiles(StaticFiles):
+    """The static files, each sent with `FRESH` (an unchanged file still costs only a
+    304: the browser sends back the ETag it has)."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(FRESH)
+        return response
+
+
 app = FastAPI(title="view-concept", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.mount("/static", FreshStaticFiles(directory=STATIC), name="static")
 
 
 def get_session(slug: str) -> Session:
@@ -89,7 +105,7 @@ def health() -> dict[str, bool]:
 
 @app.get("/")
 def home() -> FileResponse:
-    return FileResponse(STATIC / "home.html")
+    return FileResponse(STATIC / "home.html", headers=FRESH)
 
 
 # The home-screen app: the page added to a phone's home screen opens from its own icon,
@@ -162,7 +178,7 @@ def push_unsubscribe(body: UnsubscribeIn) -> dict[str, bool]:
 @app.get("/s/{slug}")
 def session_page(slug: str) -> FileResponse:
     get_session(slug)
-    return FileResponse(STATIC / "session.html")
+    return FileResponse(STATIC / "session.html", headers=FRESH)
 
 
 @app.get("/api/sessions")
