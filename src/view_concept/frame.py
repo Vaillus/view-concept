@@ -27,7 +27,9 @@ and a passage to reveal; a click on a side thread's passage goes to the page, wh
 opens that thread. The page also sends the words added since the highlight baseline,
 found by comparing the file's visible text now and then, and the lexicon terms and
 audited words, which frame.js underlines by painting over the words, never wrapping
-them; the term under the pointer goes back to the page, which shows its tip. The
+them; the term under the pointer goes back to the page, which shows its tip. frame.js
+typesets the `$…$` and `$$…$$` of the section's text with KaTeX, as the page does for a
+Markdown section. The
 published page and the vault note add the same head. Kept apart from the server so
 publishing and exporting do not import FastAPI.
 
@@ -38,15 +40,19 @@ the server writes a block mark on each one as it serves the file to the frame
 templates), never in the file; a block a script draws has none and does not open. The
 text an edit changes is the block's runs of text, the text nodes between its tags (a
 nested block's left out), and the save finds block n again in the file with the same
-parser (`block_runs`, `replace_runs`), so the tags stay as they are. The same marks
-name the blocks that hold the writer's rewrite of an inline edit (`marks_over`), which the
-page sends the frame with the changes, for the rewrite highlight.
+parser (`block_runs`, `replace_runs`), so the tags stay as they are. Two changes
+reach past the runs: a line break typed in a paragraph or a list item splits it in two
+(`replace_runs`' splits), and a block emptied of its text is deleted (`delete_block`).
+The same marks name the blocks that hold the writer's rewrite of an inline edit
+(`marks_over`), which the page sends the frame with the changes, for the rewrite
+highlight.
 """
 
 from __future__ import annotations
 
 import html
 import re
+from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -163,15 +169,21 @@ _STOPS = {
 
 
 class Block:
-    """Block n of an HTML section as its file holds it: where its start tag's name ends
-    (the mark goes there), its content (from the end of its start tag to its end tag or
-    its first nested block), and its runs of text, each as a raw range of the file."""
+    """Block n of an HTML section as its file holds it: its tag, where its start tag
+    starts and where its name ends (the mark goes there), its content (from the end of its
+    start tag to its end tag or its first nested block, `nested` when that is where it
+    ends), and its runs of text, each as a raw range of the file, `top` for each run that
+    is a child of the block itself (not inside a link or a styled word)."""
 
-    def __init__(self, name_end: int, open_end: int) -> None:
-        self.name_end = name_end
+    def __init__(self, tag: str, start: int, open_end: int) -> None:
+        self.tag = tag
+        self.start = start
+        self.name_end = start + 1 + len(tag)
         self.open_end = open_end
         self.content_end: int | None = None
+        self.nested = False
         self.runs: list[list[int]] = []
+        self.top: list[bool] = []
 
 
 class _Blocks(HTMLParser):
@@ -187,7 +199,8 @@ class _Blocks(HTMLParser):
         # The open elements: tag, its block when it is one, where its start tag starts.
         self.stack: list[tuple[str, Block | None, int]] = []
         self.unread = 0
-        self.run: tuple[Block, int] | None = None  # the run being read: its block, start
+        # The run being read: its block, its start, whether it is a child of the block.
+        self.run: tuple[Block, int, bool] | None = None
 
     def here(self) -> int:
         line, col = self.getpos()
@@ -195,9 +208,10 @@ class _Blocks(HTMLParser):
 
     def end_run(self, at: int) -> None:
         if self.run is not None:
-            block, start = self.run
+            block, start, top = self.run
             if at > start:
                 block.runs.append([start, at])
+                block.top.append(top)
             self.run = None
 
     def pop_through(self, i: int, at: int) -> None:
@@ -242,12 +256,13 @@ class _Blocks(HTMLParser):
         block = None
         if tag in BLOCK_TAGS:
             text = self.get_starttag_text() or ""
-            block = Block(at + 1 + len(tag), at + len(text))
+            block = Block(tag, at, at + len(text))
             # The first nested block ends the content of every block it is in, at the
             # start of that block's child that holds it.
             for i, (_, outer, _) in enumerate(self.stack):
                 if outer is not None and outer.content_end is None:
                     outer.content_end = self.stack[i + 1][2] if i + 1 < len(self.stack) else at
+                    outer.nested = True
             self.blocks.append(block)
         self.stack.append((tag, block, at))
 
@@ -271,7 +286,7 @@ class _Blocks(HTMLParser):
         # A block's runs stop at its first nested block: text after it is in no run.
         block = next((b for _, b, _ in reversed(self.stack) if b is not None), None)
         if block is not None and block.content_end is None:
-            self.run = (block, self.here())
+            self.run = (block, self.here(), self.stack[-1][1] is block)
 
     def handle_comment(self, data: str) -> None:  # a comment node ends a text node
         self.end_run(self.here())
@@ -328,22 +343,126 @@ def block_runs(document: str, n: int) -> BlockRuns | None:
     return BlockRuns(document, found[n - 1])
 
 
-def replace_runs(document: str, n: int, after: list[str]) -> tuple[str, str, str]:
+# The tags a split repeats: a paragraph becomes two, a list item two items.
+SPLIT_TAGS = frozenset({"p", "li"})
+_ID_ATTR = re.compile(r"""\s+id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;")
+
+
+def _found(document: str, n: int) -> Block:
+    found = _blocks(document)
+    if not 1 <= n <= len(found):
+        raise ValueError(f"there is no block {n}")
+    return found[n - 1]
+
+
+def _joint(document: str, block: Block) -> str:
+    """What a split writes between the two blocks it makes of `block`: its end tag, its
+    start tag but its `id`, and between them the start of the start tag's line when the
+    block starts its line."""
+    opening = _ID_ATTR.sub("", document[block.start : block.open_end])
+    line_start = document.rfind("\n", 0, block.start) + 1
+    lead = document[line_start : block.start]
+    between = "\n" + lead if not lead.strip() else ""
+    return f"</{block.tag}>{between}{opening}"
+
+
+def replace_content(document: str, n: int, parts: list[str]) -> tuple[str, str, str]:
+    """`document` with the content of block n replaced by `parts`, HTML as the frame
+    serialized the edited block: the save of an edit that changed the block's tags (a
+    paste over a styled word drops it). Two parts or more split the block, as
+    `replace_runs` does; each part holds visible text, and a block holding a nested one
+    is refused. Returns (the new document, the block's raw content before, the raw text
+    from there to the end of the last block it became)."""
+    block = _found(document, n)
+    if block.nested:
+        raise ValueError(f"block {n} holds a nested list: only its words can change")
+    if not parts or any(not visible_text(p).strip() for p in parts):
+        raise ValueError("each paragraph of the edit needs text")
+    if len(parts) > 1 and block.tag not in SPLIT_TAGS:
+        raise ValueError("a new paragraph starts only in a paragraph or an item")
+    a, b = block.open_end, block.content_end or len(document)
+    body = _joint(document, block).join(p if len(parts) == 1 else p.strip() for p in parts)
+    out = document[:a] + body + document[b:]
+    last = _found(out, n + len(parts) - 1)
+    return out, document[a:b], out[a : last.content_end or len(out)]
+
+
+def replace_runs(
+    document: str, n: int, after: list[str], splits: Sequence[tuple[int, int]] = ()
+) -> tuple[str, str, str]:
     """`document` with the runs of text of block n replaced by `after` (one text per run):
     a run whose text changed is written with `&` and `<` escaped, the others keep their
-    raw bytes. Returns (the new document, the block's raw content before, after)."""
-    found = block_runs(document, n)
-    if found is None or len(after) != len(found.ranges):
+    raw bytes. Each split (run i, offset k into after[i]) ends the block at character k of
+    run i and opens a new one of the same tag there, with the same start tag but its
+    `id`: a paragraph becomes two, a list item two items. A split goes only in a paragraph
+    or a list item, in a run that is a child of the block itself, and leaves text on both
+    sides. Returns (the new document, the block's raw content before, the raw text from
+    there to the end of the last block it became)."""
+    block = _found(document, n)
+    found = BlockRuns(document, block)
+    if len(after) != len(found.ranges):
         raise ValueError(f"block {n} has not {len(after)} runs of text")
+    cuts: dict[int, list[int]] = {}
+    for i, k in sorted(splits):
+        if not 0 <= i < len(after) or not 0 <= k <= len(after[i]):
+            raise ValueError(f"no run of text of block {n} holds the split ({i}, {k})")
+        if block.tag not in SPLIT_TAGS or not block.top[i]:
+            raise ValueError("a new paragraph starts only in plain text of a paragraph or an item")
+        cuts.setdefault(i, []).append(k)
+    # Each part the splits leave holds text.
+    parts, part = [], ""
+    for i, text in enumerate(after):
+        last = 0
+        for k in cuts.get(i, []):
+            parts.append(part + text[last:k])
+            part, last = "", k
+        part += text[last:]
+    parts.append(part)
+    if any(not p.strip() for p in parts):
+        raise ValueError("a new paragraph needs text on both sides of the line break")
+    joint = _joint(document, block)
     out = document
-    for (a, b), old, new in reversed(list(zip(found.ranges, found.texts, after, strict=True))):
-        if new != old:
-            out = out[:a] + new.replace("&", "&amp;").replace("<", "&lt;") + out[b:]
-    changed = block_runs(out, n)
-    assert changed is not None
-    a, b = found.content
-    c, d = changed.content
-    return out, document[a:b], out[c:d]
+    runs = list(enumerate(zip(found.ranges, found.texts, after, strict=True)))
+    for i, ((a, b), old, new) in reversed(runs):
+        if i in cuts:
+            # The spaces at a line break go: none ends a paragraph or opens the next.
+            bounds = [0, *cuts[i], len(new)]
+            pieces = [new[x:y] for x, y in zip(bounds, bounds[1:], strict=False)]
+            pieces = [p if j == 0 else p.lstrip() for j, p in enumerate(pieces)]
+            pieces = [p if j == len(pieces) - 1 else p.rstrip() for j, p in enumerate(pieces)]
+            out = out[:a] + joint.join(_escape(p) for p in pieces) + out[b:]
+        elif new != old:
+            out = out[:a] + _escape(new) + out[b:]
+    last_block = _found(out, n + len(splits))
+    c = block.open_end
+    return out, document[c : found.content[1]], out[c : last_block.content_end or len(out)]
+
+
+def delete_block(document: str, n: int) -> tuple[str, str, str]:
+    """`document` with block n deleted: a paragraph, a list item or a heading with its
+    tags, and the line it stood on when it stood alone there; a table cell keeps its tags
+    and loses its content, so the table keeps its columns. A block that holds a nested
+    one (an item with its sub-list) is not deleted. Returns (the new document, the raw
+    text deleted, "")."""
+    block = _found(document, n)
+    if block.nested:
+        raise ValueError(f"block {n} holds a nested list: empty that list first")
+    end = block.content_end or len(document)
+    if block.tag in ("td", "th"):
+        return document[: block.open_end] + document[end:], document[block.open_end : end], ""
+    close = re.compile(rf"</{block.tag}\s*>", re.I).match(document, end)
+    a, b = block.start, close.end() if close else end
+    line_start = document.rfind("\n", 0, a) + 1
+    line_end = document.find("\n", b)
+    line_end = len(document) if line_end < 0 else line_end
+    gone = document[a:b]
+    if not document[line_start:a].strip() and not document[b:line_end].strip():
+        a, b = line_start, min(line_end + 1, len(document))
+    return document[:a] + document[b:], gone, ""
 
 
 def marks_over(document: str, start: int, end: int) -> list[int]:

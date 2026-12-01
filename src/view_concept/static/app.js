@@ -1732,9 +1732,11 @@ function livePreview(lib) {
   }, { decorations: (p) => p.decorations });
 }
 
-/* A live-preview editor on `text`, in `parent`: ⌘↵ calls save, Esc calls cancel. A block
-   of one line (`oneLine`: a heading, a table cell) takes no line: Enter adds none, and a
-   line break pasted in becomes a space. */
+/* A live-preview editor on `text`, in `parent`: ⌘↵ calls save, Esc calls cancel. Enter
+   writes a blank line, which the save turns into a new paragraph (a new item in a list),
+   and Shift+Enter a line break inside the paragraph. A block of one line (`oneLine`: a
+   heading, a table cell) takes no line: Enter adds none, and a line break pasted in
+   becomes a space. An editor emptied and saved deletes its block (a cell stays, empty). */
 function liveEditor(lib, parent, text, { oneLine = false, save, cancel }) {
   const { EditorState, Prec } = lib.state;
   const { EditorView, keymap } = lib.view;
@@ -1752,7 +1754,9 @@ function liveEditor(lib, parent, text, { oneLine = false, save, cancel }) {
       { key: "Mod-Enter", run: run(save) },
       { key: "Ctrl-Enter", run: run(save) },
       { key: "Escape", run: run(cancel) },
-      ...(oneLine ? [{ key: "Enter", run: () => true }, { key: "Shift-Enter", run: () => true }] : []),
+      ...(oneLine ? [{ key: "Enter", run: () => true }, { key: "Shift-Enter", run: () => true }]
+        : [{ key: "Enter", run: (v) => { v.dispatch(v.state.replaceSelection("\n\n"), { scrollIntoView: true }); return true; } },
+           { key: "Shift-Enter", run: (v) => { v.dispatch(v.state.replaceSelection("\n"), { scrollIntoView: true }); return true; } }]),
     ])),
     keymap.of([...defaultKeymap, ...historyKeymap]),
     EditorView.lineWrapping,
@@ -1997,7 +2001,7 @@ async function saveMdBlock() {
   }
   // The editor keeps showing your words until the section comes back rendered with them.
   blockEdit = null;
-  toast("Block saved");
+  toast(text.trim() ? "Block saved" : "Block deleted");
   await load();
   e.view.destroy();
 }
@@ -2029,11 +2033,13 @@ async function frameEditSave(id, f, d) {
     answer({ ok: false, status: 0, error: "This block is not open in the page: press Esc and open it again." });
     return;
   }
-  const r = await postEdit({ section: id, base: e.base, block: e.block, before: d.before, after: d.after });
+  const r = await postEdit({ section: id, base: e.base, block: e.block, before: d.before, after: d.after,
+                            splits: Array.isArray(d.splits) ? d.splits : [], delete: d.delete === true,
+                            content: Array.isArray(d.content) ? d.content : undefined });
   if (!r.ok) { answer({ ok: false, status: r.status, error: editRefusal(r) }); return; }
   if (blockEdit === e) blockEdit = null;
   answer({ ok: true });
-  toast("Block saved");
+  toast(d.delete === true ? "Block deleted" : "Block saved");
   await load();
 }
 

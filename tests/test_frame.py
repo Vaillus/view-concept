@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from view_concept import frame
 
 _COMMENT = re.compile(r"/\*.*?\*/", re.S)
@@ -127,6 +129,37 @@ def test_replacing_runs_keeps_the_tags_and_escapes_the_new_text():
     assert new == GATE.replace(before, written)
 
 
+def test_a_split_makes_two_blocks_of_the_same_tag_and_drops_the_id():
+    doc = '<ul>\n  <li id="a" class="k">one <b>two</b> three four</li>\n</ul>'
+    out, before, after = frame.replace_runs(doc, 1, ["one ", "two", " three four"], [(2, 6)])
+    assert out == (
+        '<ul>\n  <li id="a" class="k">one <b>two</b> three</li>\n  <li class="k">four</li>\n</ul>'
+    )
+    assert before == "one <b>two</b> three four"
+    assert after == 'one <b>two</b> three</li>\n  <li class="k">four'
+
+
+def test_a_split_goes_only_in_the_blocks_own_text_with_text_on_both_sides():
+    doc = "<p>A <b>bold</b> word.</p><h2>Title here</h2>"
+    for n, after, splits in [
+        (1, ["A ", "bold", " word."], [(1, 2)]),  # inside <b>
+        (1, ["A ", "bold", " word."], [(2, 6)]),  # nothing after it
+        (2, ["Title here"], [(0, 5)]),  # a heading does not split
+    ]:
+        with pytest.raises(ValueError):
+            frame.replace_runs(doc, n, after, splits)
+
+
+def test_deleting_a_block_removes_its_line_and_empties_a_cell():
+    doc = "<p>Keep.</p>\n  <p>Drop <i>me</i>.</p>\n<table><tr><td>x</td></tr></table>"
+    out, gone, _ = frame.delete_block(doc, 2)
+    assert out == "<p>Keep.</p>\n<table><tr><td>x</td></tr></table>"
+    assert gone == "<p>Drop <i>me</i>.</p>"
+    assert frame.delete_block(doc, 3)[0].endswith("<td></td></tr></table>")
+    with pytest.raises(ValueError):
+        frame.delete_block("<ul><li>a<ul><li>b</li></ul></li></ul>", 1)
+
+
 def test_an_element_the_file_holds_empty_gets_no_mark():
     doc = '<table><tr><td>a</td><td id="n">  </td><td></td></tr></table><p>b</p>'
     marked = frame.mark_blocks(doc)
@@ -147,3 +180,16 @@ def test_a_passage_of_the_file_is_found_in_the_blocks_it_overlaps():
     assert frame.marks_over(doc, at, at + len("A <em>gate</em>.")) == [2]
     at = doc.index("nested")
     assert frame.marks_over(doc, at, at + 6) == [3]
+
+
+def test_an_edit_that_changed_the_tags_replaces_the_whole_content():
+    doc = '<p id="a">Each <b>extension</b> is scored.</p>\n<ul><li>x<ul><li>y</li></ul></li></ul>'
+    out, before, after = frame.replace_content(doc, 1, ["Each extension is <i>kept</i>."])
+    assert out.startswith('<p id="a">Each extension is <i>kept</i>.</p>\n')
+    assert before == "Each <b>extension</b> is scored."
+    two = frame.replace_content(doc, 1, ["One. ", " Two."])[0]
+    assert two.startswith('<p id="a">One.</p>\n<p>Two.</p>\n')
+    with pytest.raises(ValueError):
+        frame.replace_content(doc, 1, ["One.", "<b> </b>"])  # a part with no text
+    with pytest.raises(ValueError):
+        frame.replace_content(doc, 2, ["x"])  # holds a nested list

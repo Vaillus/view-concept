@@ -226,6 +226,9 @@ section has one file, so delete the `.md` when you switch a section to HTML
   (`<video src="<id>/step-1.mp4">`). The page serves the folder, and the
   published page and the vault export copy it along. `view-concept check`
   reports a file over the limit.
+- **Maths.** Write `$…$` and `$$…$$` in the text, as in a Markdown
+  section: the frame typesets them with KaTeX. Never inside a tag's
+  attribute, nor split by a tag (`$B^<b>2</b>$`).
 - **Loading from the web.** Libraries from cdnjs.cloudflare.com,
   cdn.jsdelivr.net or unpkg.com; any other site when the section needs it.
   Either way, a section that loads from the web needs a connection to show.

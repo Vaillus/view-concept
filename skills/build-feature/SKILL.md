@@ -209,8 +209,10 @@ inline edit ie1 · section 3 « <its title> » (the user's text: keep it word fo
 
 An `inline edit` line is a change the user made to a section's text in the
 page, saved straight into the section's file with no agent; a batch can hold
-inline edits alone (`0 comments`, no action). The writer keeps the user's
-words, as its role file says.
+inline edits alone (`0 comments`, no action). An edit may split a block in
+two (its after holds both) or delete it (its after is empty). The writer
+keeps the user's words, as its role file says, and a deleted block stays
+deleted.
 
 The `action` line names the button: `answer` (an agent question answered,
 skipped, or not understood: `answer to q1 « … »: …`, `q3 skipped « … »` or
@@ -618,6 +620,9 @@ check` reports a pair).
   src="<id>/step-1.mp4">`). The page serves the folder, and the published page
   and the vault export copy it along. `view-concept check` reports a file over
   the limit.
+- **Maths.** Write `$…$` and `$$…$$` in the text, as in a Markdown
+  section: the frame typesets them with KaTeX. Never inside a tag's
+  attribute, nor split by a tag (`$B^<b>2</b>$`).
 - **Loading from the web.** Libraries from cdnjs.cloudflare.com,
   cdn.jsdelivr.net or unpkg.com; any other site when the section needs it.
   Either way, a section that loads from the web needs a connection to show.
