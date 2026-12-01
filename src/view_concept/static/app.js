@@ -3179,9 +3179,10 @@ function scrollToSection(id) {
    one line per section (number, title), the section being read in the accent colour with
    the sub-headings of its body under it, an unwritten section dimmed, an updated one with
    a dot. A click scrolls to the section or the sub-heading. « pin » keeps it open,
-   remembered in this browser. The index sits in the margin; a margin narrower than
-   INDEX_MIN_MARGIN gets it over the text. Only where a pointer hovers, out of the narrow
-   layout. */
+   remembered in this browser. The index sits in the margin, against the view's left edge;
+   a margin narrower than INDEX_MIN_MARGIN gets it over the text. The margin ends at the
+   left edge of the widest section (an HTML section is wider than the text column). Only
+   where a pointer hovers, out of the narrow layout. */
 const INDEX_PINNED_KEY = "view-concept:index-pinned"; // per browser, for every session
 const INDEX_MIN_MARGIN = 220; // px
 const INDEX_OPEN_DELAY = 150, INDEX_CLOSE_DELAY = 200; // ms: the pointer crossing the margin opens nothing
@@ -3198,10 +3199,11 @@ function renderIndex() {
   const box = view.getBoundingClientRect();
   Object.assign(indexLayer.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
   const secs = [...view.querySelectorAll(":scope > .sec[data-id]")];
-  const margin = secs.length ? secs[0].getBoundingClientRect().left - box.left - 24 : 0;
+  // The margin ends at the widest section's left edge: an HTML section is wider than the text column.
+  const margin = secs.length ? Math.min(...secs.map((s) => s.getBoundingClientRect().left)) - box.left - 24 : 0;
   const over = margin < INDEX_MIN_MARGIN;
-  const width = over ? 300 : Math.min(margin - 8, 340);
-  const left = over ? 0 : Math.max(margin - width, 8);
+  const left = 8; // against the view's left edge
+  const width = over ? 300 : Math.min(margin - left - 8, 340);
   const shown = sectionIndex.open || sectionIndex.pinned;
   indexZone.style.width = `${Math.max(margin, 18)}px`;
   indexLayer.classList.toggle("shown", shown);
