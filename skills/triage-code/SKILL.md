@@ -414,6 +414,9 @@ check` reports a pair).
   src="<id>/step-1.mp4">`). The page serves the folder, and the published page
   and the vault export copy it along. `view-concept check` reports a file over
   the limit.
+- **Maths.** Write `$…$` and `$$…$$` in the text, as in a Markdown
+  section: the frame typesets them with KaTeX. Never inside a tag's
+  attribute, nor split by a tag (`$B^<b>2</b>$`).
 - **Loading from the web.** Libraries from cdnjs.cloudflare.com,
   cdn.jsdelivr.net or unpkg.com; any other site when the section needs it.
   Either way, a section that loads from the web needs a connection to show.
@@ -663,7 +666,9 @@ conversation stays in the terminal.
 An **inline edit** is a change the user made to a section's text in the
 page, saved straight into the section's file with no agent: a paragraph, a
 list item, a heading or a table cell of the modeling part. Its before and
-after are the text as the file holds it. The batch that carries it lists it
+after are the text as the file holds it: an after that holds two blocks is
+a block the user split, an empty after a block the user deleted, which
+stays deleted. The batch that carries it lists it
 as above; `view-concept context <slug> --role writer` lists every edit of
 the session under « Inline edits (the user's words: the keep rule) », each
 « still in its section » or « gone from its section »: read it when you no

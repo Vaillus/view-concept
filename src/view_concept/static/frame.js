@@ -97,8 +97,9 @@
      words, posted each time that flips as the reader types, so the page asks before
      closing the block only when it does (it cannot ask the frame at that moment).
    - The edit close (page -> frame): close the open block without saving.
-   - The edit save (frame -> page), {block, before, after}: ⌘↵ on the open block, its
-     runs of text at open and now, sent only once the tag lock holds. The page posts it
+   - The edit save (frame -> page), {block, before, after, splits}, {block, before,
+     content} or {block, before, delete: true}: ⌘↵ on the open block, its runs of text at open and now and its line
+     breaks, sent only once the tag lock holds, or its deletion when it was emptied. The page posts it
      to its server and answers with the edit saved, {ok: true} or {ok: false, status,
      error}: on ok the frame closes the block, else it shows the error under it and
      keeps your words.
@@ -143,10 +144,19 @@
    as editable text, its inline tags locked: only its runs of text change (the text
    nodes of the element up to its first nested block, which stays closed, leaving out
    those inside a script or a style; the element's text after a nested block is in no
-   run and must stay as it is). Enter adds no line; a pasted line break becomes a space.
-   ⌘↵ checks the tag lock (the same elements in the same places, and the same number of
-   runs as at open): broken, the save is refused under the block and the block stays
-   open; held, the runs before and after go to the page (the edit save). A space the
+   run and must stay as it is). In a paragraph or a list item, Enter with the caret in
+   text that is the block's own (not inside a link or a styled word) breaks the line
+   there, a `<br data-vc-split>` on screen: saved, the block becomes two paragraphs, or
+   two items (the splits, each a run and an offset into its text after; a break with no
+   text on one side is dropped). Elsewhere Enter adds nothing; a pasted line break
+   becomes a space. ⌘↵ on a block emptied of its text (and holding no nested block)
+   deletes it: the edit save carries `delete`. Otherwise ⌘↵ checks the tag lock (the
+   same elements in the same places, and the same number of runs as at open, the line
+   breaks left out): held, the runs before and after, and the splits, go to the page (the
+   edit save), so the file keeps its tags byte for byte; broken (a paste over a styled
+   word drops it), the block's whole content goes as the screen shows it, one HTML
+   string per block its line breaks make (`content`), unless the block holds a nested
+   one: then the save is refused under the block and the block stays open. A space the
    browser wrote as a non-breaking one (U+00A0, as it does for a space typed at the end
    of a text node) is saved as a space; a U+00A0 the run held at open is kept. Esc puts
    the block's text back as it was and closes it. One block opens at a time in a frame:
@@ -235,7 +245,9 @@
     if (!document.body) return { text: text, pos: pos };
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode: function (n) {
-        for (var p = n.parentElement; p; p = p.parentElement) if (HIDDEN[p.tagName]) return NodeFilter.FILTER_REJECT;
+        for (var p = n.parentElement; p; p = p.parentElement) {
+          if (HIDDEN[p.tagName] || p.classList.contains("vc-math")) return NodeFilter.FILTER_REJECT;
+        }
         return NodeFilter.FILTER_ACCEPT;
       },
     });
@@ -299,6 +311,88 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initTabs);
   else initTabs();
+
+  /* ---- maths ----
+     `$…$` (inline) and `$$…$$` (display) written in a text node of the section are
+     typeset with KaTeX, loaded from jsDelivr the first time a section holds one (no
+     connection: the TeX stays as written). Each formula becomes a <span class="vc-math">
+     holding its source in `data-tex`; a `$` followed by a space or preceded by one, or
+     followed by a digit, opens or closes nothing, so « $5 and $10 » stays text. Code,
+     scripts and styles are left as they are. A block opened for an inline edit gets its
+     sources back as text, its text nodes merged as the file holds them, and its maths are
+     typeset again when it closes. The text index (quotes, terms, changes) skips a
+     typeset formula. */
+  var KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/";
+  var MATH_SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, CODE: 1, PRE: 1, TEXTAREA: 1 };
+  var MATH_RE = /\$\$([^$]+?)\$\$|\$(?![\s$])((?:[^$\\\n]|\\.)+?)(?<![\s\\])\$(?!\d)/g;
+  var katexLoad = null;
+  function loadKatex() {
+    if (window.katex) return Promise.resolve(window.katex);
+    if (!katexLoad) katexLoad = new Promise(function (ok, ko) {
+      var css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = KATEX + "katex.min.css";
+      document.head.appendChild(css);
+      var s = document.createElement("script");
+      s.src = KATEX + "katex.min.js";
+      s.onload = function () { window.katex ? ok(window.katex) : ko(); };
+      s.onerror = ko;
+      document.head.appendChild(s);
+    });
+    return katexLoad;
+  }
+  function mathNodes(scope) {
+    var out = [];
+    if (!scope) return out;
+    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        for (var p = n.parentElement; p; p = p.parentElement) {
+          if (MATH_SKIP[p.tagName] || p.classList.contains("vc-math") || p.hasAttribute("data-vc-editing")) return NodeFilter.FILTER_REJECT;
+        }
+        MATH_RE.lastIndex = 0;
+        return MATH_RE.test(n.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      },
+    });
+    while (walker.nextNode()) out.push(walker.currentNode);
+    return out;
+  }
+  function typesetMath(scope) {
+    var found = mathNodes(scope || document.body);
+    if (!found.length) return;
+    loadKatex().then(function (k) {
+      found.forEach(function (n) {
+        if (!n.parentNode || n.parentElement.closest("[data-vc-editing]")) return;
+        var frag = document.createDocumentFragment(), t = n.data, last = 0, m;
+        MATH_RE.lastIndex = 0;
+        while ((m = MATH_RE.exec(t))) {
+          if (m.index > last) frag.appendChild(document.createTextNode(t.slice(last, m.index)));
+          var span = document.createElement("span");
+          span.className = "vc-math";
+          span.setAttribute("data-tex", m[0]);
+          var display = m[1] !== undefined;
+          // renderToString, not render: render refuses a document in quirks mode (a
+          // section file with no doctype).
+          try { span.innerHTML = k.renderToString(display ? m[1] : m[2], { displayMode: display, throwOnError: false }); }
+          catch (e) { span.textContent = m[0]; }
+          frag.appendChild(span);
+          last = m.index + m[0].length;
+        }
+        if (last < t.length) frag.appendChild(document.createTextNode(t.slice(last)));
+        n.parentNode.replaceChild(frag, n);
+      });
+    }, function () { /* no connection: the TeX stays as written */ });
+  }
+  // The block's formulas back to their source, its text nodes merged as the file holds them.
+  function untypesetMath(el) {
+    var maths = el.querySelectorAll(".vc-math");
+    if (!maths.length) return;
+    Array.prototype.forEach.call(maths, function (m) {
+      m.parentNode.replaceChild(document.createTextNode(m.getAttribute("data-tex")), m);
+    });
+    el.normalize();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { typesetMath(); });
+  else typesetMath();
   addEventListener("click", function (e) {
     var b = e.target.closest && e.target.closest(".tab");
     var row = b && b.parentElement, tabs = row && row.parentElement;
@@ -731,6 +825,75 @@
   // The block's own text after its first nested block: in no run, so it must not change.
   function restOf(el) { return textsOf(splitNodes(el)[1]).join(""); }
   function textsOf(nodes) { return nodes.map(function (n) { return n.data; }); }
+  // The open block as a save reads it: its shape, its text after its nested block, its
+  // runs (typed, see typed()) and its splits, from a copy whose line breaks are a
+  // private character, its adjacent text nodes merged.
+  var SPLIT = "\ue000";
+  function editState(e) {
+    var c = e.el.cloneNode(true);
+    Array.prototype.forEach.call(c.querySelectorAll("br[data-vc-split]"), function (b) {
+      b.parentNode.replaceChild(document.createTextNode(SPLIT), b);
+    });
+    c.normalize();
+    var after = [], splits = [];
+    textsOf(runNodes(c)).forEach(function (t, i) {
+      var clean = "";
+      for (var k = 0; k < t.length; k++) {
+        if (t[k] === SPLIT) splits.push([i, clean.length]);
+        else clean += t[k];
+      }
+      after.push(i < e.before.length ? typed(e.before[i], clean) : clean);
+    });
+    return { shape: shapeOf(c), rest: restOf(c), after: after, splits: keptSplits(after, splits) };
+  }
+  // The splits that leave text on both sides: a break at the start or the end of the
+  // block, or two in a row, is dropped.
+  function keptSplits(after, splits) {
+    splits = splits.slice();
+    for (;;) {
+      var parts = [""];
+      after.forEach(function (t, i) {
+        var from = 0;
+        splits.forEach(function (s) {
+          if (s[0] !== i) return;
+          parts[parts.length - 1] += t.slice(from, s[1]);
+          parts.push("");
+          from = s[1];
+        });
+        parts[parts.length - 1] += t.slice(from);
+      });
+      var blank = parts.findIndex(function (p) { return !p.trim(); });
+      if (blank < 0 || !splits.length) return splits;
+      splits.splice(blank < splits.length ? blank : blank - 1, 1);
+    }
+  }
+  // The open block's content as HTML, one string per block it becomes (cut at its line
+  // breaks), for a save whose tags changed: text escaped with its U+00A0 as spaces, the
+  // elements as they stand with the frame's own attributes left out, a part with no text
+  // dropped, a <br> the browser left at a part's end dropped.
+  var OWN_ATTRS = ["contenteditable", "data-vc-editing", "data-block"];
+  function contentParts(el) {
+    var parts = [{ html: "", text: "" }];
+    var esc = function (t) { return t.replace(/\u00a0/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+    for (var c = el.firstChild; c; c = c.nextSibling) {
+      var part = parts[parts.length - 1];
+      if (c.nodeType === 3) { part.html += esc(c.data); part.text += c.data; }
+      else if (c.nodeType === 8) part.html += "<!--" + c.data + "-->";
+      else if (c.nodeType === 1 && c.matches("br[data-vc-split]")) parts.push({ html: "", text: "" });
+      else if (c.nodeType === 1) {
+        var k = c.cloneNode(true);
+        [k].concat(Array.prototype.slice.call(k.querySelectorAll("*"))).forEach(function (n) {
+          OWN_ATTRS.forEach(function (a) { n.removeAttribute(a); });
+        });
+        part.html += k.outerHTML;
+        part.text += c.textContent;
+      }
+    }
+    return parts.filter(function (p) { return p.text.trim(); })
+      .map(function (p) { return p.html.replace(/(\s*<br>)+\s*$/, ""); });
+  }
+  // Whether the open block is emptied of its text and holds no nested block: saved, it is deleted.
+  function emptied(e) { return !e.el.querySelector(BLOCK_SEL) && !e.el.textContent.trim(); }
   // The elements of a block, their text left out: the tag lock compares it at open and at save.
   function shapeOf(el) {
     var s = "";
@@ -814,6 +977,7 @@
 
   function openBlock(el) {
     if (editLocked || editing || !el.hasAttribute("data-block")) return;
+    untypesetMath(el);
     var nodes = runNodes(el);
     editing = { el: el, n: Number(el.getAttribute("data-block")), before: textsOf(nodes), rest: restOf(el), shape: shapeOf(el),
                 original: Array.prototype.map.call(el.childNodes, function (c) { return c.cloneNode(true); }),
@@ -854,6 +1018,7 @@
     e.el.removeAttribute("data-vc-editing");
     notice("");
     if (document.activeElement === e.el) e.el.blur();
+    typesetMath(e.el);
     post({ viewConcept: "edit-closed" });
   }
 
@@ -868,16 +1033,13 @@
     while (b < max - a && before[before.length - 1 - b] === now[now.length - 1 - b]) b++;
     return now.slice(0, a) + now.slice(a, now.length - b).replace(/\u00a0/g, " ") + now.slice(now.length - b);
   }
-  function typedTexts(e, nodes) {
-    return textsOf(nodes).map(function (t, i) { return i < e.before.length ? typed(e.before[i], t) : t; });
-  }
   // Whether the open block holds unsaved words: posted to the page each time it flips.
   function checkDirty() {
     var e = editing;
     if (!e) return;
-    var nodes = runNodes(e.el), now = typedTexts(e, nodes);
-    var dirty = shapeOf(e.el) !== e.shape || nodes.length !== e.before.length || restOf(e.el) !== e.rest
-      || now.some(function (t, i) { return t !== e.before[i]; });
+    var st = editState(e);
+    var dirty = st.shape !== e.shape || st.after.length !== e.before.length || st.rest !== e.rest
+      || st.splits.length > 0 || st.after.some(function (t, i) { return t !== e.before[i]; });
     if (dirty === e.dirty) return;
     e.dirty = dirty;
     post({ viewConcept: "edit-dirty", dirty: dirty });
@@ -886,20 +1048,34 @@
   function saveBlock() {
     var e = editing;
     if (!e || e.saving) return;
-    var nodes = runNodes(e.el);
-    if (shapeOf(e.el) !== e.shape || nodes.length !== e.before.length) {
-      notice("Refused: only the words can change, and a tag or a run of text was added or removed. Undo it (⌘Z), or press Esc to drop your edit.");
+    if (emptied(e)) {
+      e.saving = true;
+      notice("deleting…");
+      post({ viewConcept: "edit-save", block: e.n, before: e.before, after: [], delete: true });
       return;
     }
-    if (restOf(e.el) !== e.rest) {
+    var st = editState(e);
+    if (st.shape !== e.shape || st.after.length !== e.before.length) {
+      // The tags changed (a paste over a styled word drops it): the whole content goes,
+      // as the screen shows it, unless a nested block makes it more than this block.
+      if (e.el.querySelector(BLOCK_SEL)) {
+        notice("Refused: this block holds a nested list, so only its words can change, not its tags. Undo it (⌘Z), or press Esc to drop your edit.");
+        return;
+      }
+      e.saving = true;
+      notice("saving…");
+      post({ viewConcept: "edit-save", block: e.n, before: e.before, content: contentParts(e.el) });
+      return;
+    }
+    if (st.rest !== e.rest) {
       notice("Refused: the text after the nested list is not part of this block. Undo it (⌘Z), or press Esc to drop your edit.");
       return;
     }
-    var after = typedTexts(e, nodes);
-    if (after.every(function (t, i) { return t === e.before[i]; })) { closeBlock(false); return; }
+    var after = st.after;
+    if (!st.splits.length && after.every(function (t, i) { return t === e.before[i]; })) { closeBlock(false); return; }
     e.saving = true;
     notice("saving…");
-    post({ viewConcept: "edit-save", block: e.n, before: e.before, after: after });
+    post({ viewConcept: "edit-save", block: e.n, before: e.before, after: after, splits: st.splits });
   }
 
   function saved(d) {
@@ -919,7 +1095,34 @@
     else if (!locked && e.lockNote) notice("");
   }
 
-  // The open block takes no line: Enter adds none, a pasted line break is a space, nothing is dropped in.
+  // Enter in a paragraph or an item: a line break at the caret, in text that is the
+  // block's own; anywhere else, a notice and nothing added.
+  function breakLine() {
+    var e = editing;
+    if (!e || e.saving) return;
+    if (e.el.tagName !== "P" && e.el.tagName !== "LI") return;
+    var sel = getSelection();
+    if (!sel || !sel.rangeCount) return;
+    if (!sel.isCollapsed) document.execCommand("delete");
+    var node = sel.focusNode, off = sel.focusOffset;
+    if (node === e.el) {
+      var prev = e.el.childNodes[off - 1], next = e.el.childNodes[off];
+      if (prev && prev.nodeType === 3) { node = prev; off = prev.data.length; }
+      else if (next && next.nodeType === 3) { node = next; off = 0; }
+    }
+    if (!node || node.nodeType !== 3 || node.parentNode !== e.el || runNodes(e.el).indexOf(node) < 0) {
+      notice("A new paragraph starts only in plain text: move the caret out of the link or styled words around it.");
+      return;
+    }
+    var rest = node.splitText(off), br = document.createElement("br");
+    br.setAttribute("data-vc-split", "");
+    e.el.insertBefore(br, rest);
+    sel.collapse(rest, 0);
+    if (!e.lockNote) notice("");
+    checkDirty();
+  }
+
+  // The open block takes no line but breakLine's, a pasted line break is a space, nothing is dropped in.
   function inEditing(target) { return !!editing && !!target && editing.el.contains(target); }
   document.addEventListener("beforeinput", function (e) {
     if (inEditing(e.target) && (e.inputType === "insertParagraph" || e.inputType === "insertLineBreak")) e.preventDefault();
@@ -935,13 +1138,14 @@
   /* ---- Escape ----
      A click in the frame gives it the focus, so the page never sees the key: the frame
      passes Escape on, and the page closes its pin window as on its own Escape. In an
-     open block, Escape closes the block instead, Enter adds no line and ⌘↵ saves. */
+     open block, Escape closes the block instead, Enter breaks the line (breakLine) and ⌘↵ saves. */
   addEventListener("keydown", function (e) {
     if (editing) {
       if (e.key === "Escape") { e.preventDefault(); closeBlock(true); return; }
       if (e.key === "Enter") {
         e.preventDefault();
         if (e.metaKey || e.ctrlKey) saveBlock();
+        else if (!e.shiftKey && !e.isComposing) breakLine();
         return;
       }
       return;

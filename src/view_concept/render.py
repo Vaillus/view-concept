@@ -200,11 +200,32 @@ def _continuation(prefix: str) -> str:
     return _LIST_MARKER.sub(lambda m: " " * len(m.group()), prefix)
 
 
+def _delete_lines(lines: list[str], block: Block) -> tuple[str, str, str]:
+    """`lines` without `block`'s lines, and one of the blank lines around them when they
+    stood between two. A list item whose next lines belong to it (a sub-list, a second
+    paragraph) is not deleted."""
+    first = block.prefixes[0] if block.prefixes else ""
+    if block.kind == "lines" and _continuation(first) != first:
+        width = len(first)
+        nxt = next((line for line in lines[block.end :] if line.strip()), None)
+        if nxt is not None and len(nxt) - len(nxt.lstrip(" ")) >= width:
+            raise ValueError("this list item holds a nested list or paragraph: empty it first")
+    before = "\n".join(lines[block.start : block.end])
+    del lines[block.start : block.end]
+    at = block.start
+    if at < len(lines) and not lines[at].strip() and (at == 0 or not lines[at - 1].strip()):
+        del lines[at]
+    return "\n".join(lines), before, ""
+
+
 def replace_block(text: str, block: Block, new: str) -> tuple[str, str, str]:
     """`text` with `block`'s editable text replaced by `new`, its markers written back:
     each new line takes the old line's prefix while there is one, then the first line's
     with its list markers as spaces, an empty line that prefix with no trailing space; a
-    heading or a cell stays one line, and a `|` typed in a cell is written `\\|`.
+    heading or a cell stays one line, and a `|` typed in a cell is written `\\|`. In a
+    list item a blank line starts a new item: the line after it takes the first line's
+    prefix, marker included, and the blank line goes. An empty `new` deletes a paragraph,
+    an item or a heading (`_delete_lines`); a cell stays, empty.
     Returns (the new file, the block's raw text before, after)."""
     lines = text.split("\n")
     if block.kind == "cell":
@@ -212,14 +233,21 @@ def replace_block(text: str, block: Block, new: str) -> tuple[str, str, str]:
         line = lines[block.start]
         lines[block.start] = line[: block.a] + cell + line[block.b :]
         return "\n".join(lines), line[block.a : block.b], cell
+    if not new.strip():
+        return _delete_lines(lines, block)
     if block.kind == "heading":
         new_lines = [block.prefixes[0] + " ".join(new.split("\n")) + block.suffix]
     else:
-        new_lines = []
-        for i, part in enumerate(new.split("\n")):
-            prefix = block.prefixes[i] if i < len(block.prefixes) else ""
-            if i >= len(block.prefixes):
-                prefix = _continuation(block.prefixes[0])
+        first = block.prefixes[0]
+        item = _continuation(first) != first
+        new_lines, gap = [], False
+        for i, part in enumerate(new.strip("\n").split("\n")):
+            if item and not part.strip():
+                gap = True
+                continue
+            prefix = block.prefixes[i] if i < len(block.prefixes) else _continuation(first)
+            if gap:
+                prefix, gap = first, False
             new_lines.append(prefix + part if part.strip() else prefix.rstrip())
     before = "\n".join(lines[block.start : block.end])
     lines[block.start : block.end] = new_lines

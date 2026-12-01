@@ -1938,15 +1938,24 @@ class Session:
         block: int = 0,
         before: list[str] | None = None,
         after: list[str] | None = None,
+        splits: list[tuple[int, int]] | None = None,
+        delete: bool = False,
+        content: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """Save an inline edit of one block of explanation section `section`, opened on
         its file `base`: a Markdown block by its source span and new editable text
         (`span`, `text`), an HTML block by its block mark and its runs of text at open and
-        at save (`block`, `before`, `after`). Refused with InlineEditLocked while the
-        last batch reads "processing", with EditConflict when the file is not `base` any
-        more, the span or the mark names no block, or the HTML block's runs in the file
-        are not `before`. Only the block's text changes: its markers, or its tags, are
-        written back as they were. The highlight baseline moves to the new text when it
+        at save (`block`, `before`, `after`). A line break the user typed in an HTML
+        paragraph or item is a split (`splits`, see frame.replace_runs), which makes it
+        two; `delete` (an HTML block the user emptied) deletes the block, as an empty
+        `text` deletes a Markdown one (render.replace_block). An HTML edit that changed the
+        block's tags comes as its whole `content` instead of `after` (frame.replace_content).
+        Refused with SessionError when the split, the deletion or the content does not fit
+        the block, with InlineEditLocked while the last batch reads "processing", with
+        EditConflict when the file is not `base` any more, the span or the mark names no
+        block, or the HTML block's runs in the file are not `before`. Only the block's
+        text changes: its markers, or its tags (but with `content`), are written back as
+        they were. The highlight baseline moves to the new text when it
         was the old file, and the edit record gets the edit, merged with a pending edit
         of the same block. Returns its entry, or None when nothing changed or the edit
         went back to its before and was dropped."""
@@ -1954,11 +1963,14 @@ class Session:
         if section not in self.explanation_sections() or section not in files:
             raise SessionError(f"{section!r} is no written explanation section")
         html = files[section].suffix == ".html"
-        if html and (span or text is not None or before is None or after is None or block < 1):
+        no_after = after is None and not delete and content is None
+        if html and (span or text is not None or before is None or no_after or block < 1):
             raise SessionError(f"{section} is an HTML section: save a block by its mark")
-        if not html and (not span or text is None or block or before or after):
+        if not html and (
+            not span or text is None or block or before or after or splits or delete or content
+        ):
             raise SessionError(f"{section} is a Markdown section: save a block by its span")
-        if html and len(after or []) != len(before or []):
+        if html and after is not None and len(after) != len(before or []):
             raise SessionError("an inline edit changes the words of a block, not its tags")
         with _EDITS_LOCK:
             if (progress := self.batch_progress()) and progress["state"] == "processing":
@@ -1974,9 +1986,19 @@ class Session:
                     raise EditConflict(f"{section} has no block {block} any more")
                 if runs.texts != before:
                     raise EditConflict(f"block {block} of {section} is not the text it opened on")
-                if after == before:
+                if after == before and not splits and not delete and content is None:
                     return None
-                new, old_raw, new_raw = frame.replace_runs(base, block, after or [])
+                try:
+                    if delete:
+                        new, old_raw, new_raw = frame.delete_block(base, block)
+                    elif content is not None:
+                        new, old_raw, new_raw = frame.replace_content(base, block, content)
+                    else:
+                        new, old_raw, new_raw = frame.replace_runs(
+                            base, block, after or [], splits or []
+                        )
+                except ValueError as e:
+                    raise SessionError(str(e)) from e
                 offset = runs.content[0]
             else:
                 found = markdown_blocks(base).get(span)
@@ -1984,7 +2006,10 @@ class Session:
                     raise EditConflict(f"{span} names no block of {section} any more")
                 if text == found.text:
                     return None
-                new, old_raw, new_raw = replace_block(base, found, text or "")
+                try:
+                    new, old_raw, new_raw = replace_block(base, found, text or "")
+                except ValueError as e:
+                    raise SessionError(str(e)) from e
                 offset = sum(len(line) + 1 for line in base.split("\n")[: found.start])
                 offset += found.a if found.kind == "cell" else 0
             if new == base:

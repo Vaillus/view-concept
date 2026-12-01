@@ -679,6 +679,12 @@ class EditIn(BaseModel):
     block: int = 0
     before: list[str] | None = None
     after: list[str] | None = None
+    # Where a typed line break makes it two: (run, offset into its after) each.
+    splits: list[tuple[int, int]] | None = None
+    # The user emptied it: delete it.
+    delete: bool = False
+    # An edit that changed its tags: its whole content, one HTML string per block it became.
+    content: list[str] | None = None
 
 
 @app.post("/api/s/{slug}/edit")
@@ -697,6 +703,9 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
             block=body.block,
             before=body.before,
             after=body.after,
+            splits=body.splits,
+            delete=body.delete,
+            content=body.content,
         )
     except InlineEditLocked as e:
         raise HTTPException(423, str(e)) from e

@@ -877,6 +877,37 @@ def test_an_html_inline_edit_that_changes_the_number_of_runs_is_malformed(client
     assert r.status_code == 200 and r.json()["edit"]["after"] == "The <em>gate</em> drops."
 
 
+def test_an_html_paragraph_splits_on_a_line_break_and_an_emptied_one_is_deleted(client, session):
+    doc = "<p>One. Two.</p>\n<p>Three.</p>\n"
+    (session.sections_dir / "s1.md").unlink()
+    (session.sections_dir / "s1.html").write_text(doc)
+    url = "/api/s/kv-cache/edit"
+    body = {"section": "s1", "base": doc, "block": 1, "before": ["One. Two."]}
+    split = {**body, "after": ["One. Two."], "splits": [[0, 4]]}
+    assert client.post(url, json=split).status_code == 200
+    doc = (session.sections_dir / "s1.html").read_text()
+    assert doc == "<p>One.</p>\n<p>Two.</p>\n<p>Three.</p>\n"
+    gone = {"section": "s1", "base": doc, "block": 2, "before": ["Two."], "delete": True}
+    r = client.post(url, json=gone)
+    assert r.status_code == 200 and r.json()["edit"]["after"] == ""
+    assert (session.sections_dir / "s1.html").read_text() == "<p>One.</p>\n<p>Three.</p>\n"
+    # A split with no text on one side is malformed.
+    doc = (session.sections_dir / "s1.html").read_text()
+    bad = {"section": "s1", "base": doc, "block": 1, "before": ["One."], "after": ["One."]}
+    assert client.post(url, json={**bad, "splits": [[0, 4]]}).status_code == 400
+
+
+def test_an_html_edit_that_changed_the_tags_saves_the_whole_content(client, session):
+    doc = "<p>Each <b>extension</b> is scored.</p>"
+    (session.sections_dir / "s1.md").unlink()
+    (session.sections_dir / "s1.html").write_text(doc)
+    before = ["Each ", "extension", " is scored."]
+    body = {"section": "s1", "base": doc, "block": 1, "before": before}
+    r = client.post("/api/s/kv-cache/edit", json={**body, "content": ["Pasted plain text."]})
+    assert r.status_code == 200 and r.json()["edit"]["after"] == "Pasted plain text."
+    assert (session.sections_dir / "s1.html").read_text() == "<p>Pasted plain text.</p>"
+
+
 # ---- the rewrite highlight ----
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from view_concept.render import blocks, md, render_page, replace_block, spans_over
 
 SECTION = r"""## Thresholds ##
@@ -127,3 +129,22 @@ def test_a_passage_of_the_file_is_found_in_the_blocks_it_overlaps():
     at = text.index("- one")
     assert spans_over(text, at, at + len("- one")) == ["L2-3"]
     assert spans_over(text, 0, len(text)) == list(blocks(text))
+
+
+def test_an_emptied_block_is_deleted_with_one_blank_line():
+    text = "First.\n\nSecond.\n\n- a\n- b\n  - c\n\n# Head\n\nEnd."
+    found = blocks(text)
+    assert (
+        replace_block(text, found["L2-3"], "")[0] == "First.\n\n- a\n- b\n  - c\n\n# Head\n\nEnd."
+    )
+    assert replace_block(text, found["L4-5"], " ")[0].startswith("First.\n\nSecond.\n\n- b\n")
+    assert "# Head" not in replace_block(text, found["L8-9"], "")[0]
+    with pytest.raises(ValueError):
+        replace_block(text, found["L5-6"], "")  # an item with a sub-list
+
+
+def test_a_blank_line_makes_a_new_paragraph_or_a_new_item():
+    text = "One two.\n\n1. a b\n2. c"
+    found = blocks(text)
+    assert replace_block(text, found["L0-1"], "One\n\ntwo.")[0] == "One\n\ntwo.\n\n1. a b\n2. c"
+    assert replace_block(text, found["L2-3"], "a\n\nb")[0] == "One two.\n\n1. a\n1. b\n2. c"
