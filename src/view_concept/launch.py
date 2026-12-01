@@ -29,9 +29,10 @@ whose server holds the sessions and runs their agents. A computer whose
 `VIEW_CONCEPT_HOST` holds the host's page address creates no session of its own:
 `view-concept handoff` sends the skill, the request, the conversation that led to it and
 the repository's state to the host (`handoff`), which starts the agent in its own clone
-of the repository (`find_clone`, `checkout`). The host takes the code from the
-repository's remote, never from the computer: a handoff is refused while the computer
-has uncommitted changes or commits it did not push (`repo_state`). The conversation
+of the repository (`clone_for`, `checkout`), cloned from the remote when it has none.
+The host takes the code from the repository's remote, never from the computer: a handoff
+is refused while the computer has uncommitted changes or commits it did not push
+(`repo_state`), with every problem found and the command that fixes each. The conversation
 reaches the agent as a file of <home>/launches/, named at the end of its request
 (`[request transcript: <path>]`); the skill makes it the session's request transcript."""
 
@@ -80,8 +81,11 @@ HOST_ENV = "VIEW_CONCEPT_HOST"
 PROJECTS_ENV = "VIEW_CONCEPT_PROJECTS"
 # The tmux session whose windows hold the agents, where there is no Ghostty.
 TMUX_ENV = "VIEW_CONCEPT_TMUX"
-# A handoff waits this long for the host, which fetches the repository before it answers.
-HANDOFF_TIMEOUT = 180
+# How long the host may take to clone a repository it has no clone of.
+CLONE_TIMEOUT = 540
+# A handoff waits this long for the host, which fetches (or clones) the repository
+# before it answers.
+HANDOFF_TIMEOUT = CLONE_TIMEOUT + 120
 _LOCK = threading.Lock()
 
 # A new Ghostty window opened in a folder, with a line typed into its shell. The shell is
@@ -200,10 +204,16 @@ def _open_tmux(folder: str, line: str) -> None:
 # ---- handoff: a launch asked by another computer ----
 
 
-def _git(folder: str | Path, *args: str, timeout: int = 20) -> subprocess.CompletedProcess[str]:
+def _git(
+    folder: str | Path, *args: str, timeout: int = 20, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-C", str(folder), *args], capture_output=True, text=True, timeout=timeout
+            ["git", "-C", str(folder), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **env} if env else None,
         )
     except (OSError, subprocess.SubprocessError) as e:
         raise SessionError(f"could not run git in {folder}: {e}") from e
@@ -218,29 +228,83 @@ def repo_key(remote: str) -> str:
 
 
 def repo_state(repo: str) -> dict[str, str]:
-    """What the host needs to take over the work in `repo`: {remote, branch, commit}.
-    Refused while the host could not get the same code from the remote: uncommitted
-    changes (untracked files included), a detached HEAD, a branch not pushed or ahead of
-    its remote branch."""
+    """What the host needs to take over the work in `repo`: {remote, branch, commit},
+    `branch` being the remote branch that holds the commit (`pushed_branch`). Refused
+    while the host could not get the same code from the remote: uncommitted changes
+    (untracked files included), a detached HEAD, a commit on no remote branch. The
+    refusal lists every problem found, so that one round fixes them all."""
     remote = _git(repo, "remote", "get-url", "origin")
     if remote.returncode:
         raise SessionError(f"{repo} has no `origin` remote: the session host cannot get its code")
+    problems = []
     dirty = _git(repo, "status", "--porcelain").stdout.strip()
     if dirty:
-        raise SessionError(
+        problems.append(
             "uncommitted changes would not reach the session host; commit and push them, "
             f"or stash them:\n{dirty}"
         )
     branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    if not branch or branch == "HEAD":
-        raise SessionError(f"{repo} is on no branch: check one out before the handoff")
     commit = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    pushed = _git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")
-    if pushed.stdout.strip() != commit:
-        raise SessionError(
-            f"the branch {branch!r} is not pushed as it is here; run `git push -u origin {branch}`"
+    pushed = ""
+    if not branch or branch == "HEAD":
+        problems.append(f"{repo} is on no branch: check one out before the handoff")
+    else:
+        pushed, problem = pushed_branch(repo, branch, commit)
+        if problem:
+            problems.append(problem)
+    if problems:
+        listed = "\n".join(f"- {x}" for x in problems)
+        raise SessionError(listed if len(problems) > 1 else problems[0])
+    return {"remote": remote.stdout.strip(), "branch": pushed, "commit": commit}
+
+
+def _remote_commit(repo: str, name: str) -> str:
+    return _git(repo, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}").stdout.strip()
+
+
+def _is_ancestor(repo: str, older: str, newer: str) -> bool:
+    return _git(repo, "merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def pushed_branch(repo: str, branch: str, commit: str) -> tuple[str, str]:
+    """The branch of `origin` that is at `commit`, as this computer last saw the remote:
+    the branch of the same name, else the branch `branch` follows (its upstream, which
+    may have another name). Returns (that name, "") or ("", why not, with the command
+    that fixes it): not on the remote, ahead of it, behind it, or diverged from it (after
+    a rebase, where only a forced push would replace it, so the fix offered first is a
+    push under a new name)."""
+    if _remote_commit(repo, branch) == commit:
+        return branch, ""
+    upstream = _git(repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    up = upstream.stdout.strip().removeprefix("origin/") if not upstream.returncode else ""
+    if up and up == upstream.stdout.strip():
+        up = ""  # an upstream on another remote: the host fetches origin only
+    if up and _remote_commit(repo, up) == commit:
+        return up, ""
+    # Compared with the remote branch of the same name, else with the upstream.
+    name = branch if _remote_commit(repo, branch) else up if _remote_commit(repo, up) else ""
+    if not name:
+        return "", f"the branch {branch!r} is not on the remote; run `git push -u origin {branch}`"
+    there = f"origin/{name}"
+    follows = " (the branch it follows)" if name != branch else ""
+    target = f"HEAD:{name}" if name != branch else branch
+    if _is_ancestor(repo, there, commit):
+        return "", (
+            f"the branch {branch!r} has commits {there}{follows} lacks; "
+            f"run `git push origin {target}`"
         )
-    return {"remote": remote.stdout.strip(), "branch": branch, "commit": commit}
+    if _is_ancestor(repo, commit, there):
+        return "", (
+            f"{there}{follows} has commits the branch {branch!r} lacks; "
+            "run `git pull --ff-only`, then hand off again"
+        )
+    new = f"{branch}-2"
+    return "", (
+        f"the branch {branch!r} and {there}{follows} have diverged (a rebase or an amend "
+        "since the last push), so a plain push is refused. Push it under a new name: "
+        f"`git push -u origin HEAD:{new}`; or, if nobody else works on {there}, replace it: "
+        f"`git push --force-with-lease origin {target}`"
+    )
 
 
 def project_folders() -> list[Path]:
@@ -250,9 +314,10 @@ def project_folders() -> list[Path]:
     return [Path(x).expanduser() for x in named.split(os.pathsep) if x]
 
 
-def find_clone(remote: str, folders: list[Path] | None = None) -> Path:
+def find_clone(remote: str, folders: list[Path] | None = None) -> Path | None:
     """The host's clone of the repository at `remote`: the first direct subfolder of the
-    project folders whose `origin` names the same repository (`repo_key`)."""
+    project folders whose `origin` names the same repository (`repo_key`); None when
+    there is none."""
     folders = project_folders() if folders is None else folders
     key = repo_key(remote)
     for folder in folders:
@@ -262,8 +327,55 @@ def find_clone(remote: str, folders: list[Path] | None = None) -> Path:
             origin = _git(sub, "remote", "get-url", "origin")
             if not origin.returncode and repo_key(origin.stdout) == key:
                 return sub
-    where = ", ".join(str(f) for f in folders)
-    raise SessionError(f"the session host has no clone of {key}: clone it in {where}")
+    return None
+
+
+def https_address(remote: str) -> str:
+    """The GitHub https address of an SSH address (`git@github.com:Me/shop.git`,
+    `ssh://git@github.com/Me/shop.git`, an alias `git@gh-shop:Me/shop.git` all give
+    `https://github.com/Me/shop.git`); "" for any other address. A host that signs in
+    to GitHub over https (`gh auth`) has no SSH key to clone with."""
+    remote = remote.strip()
+    scp_like = "@" in remote.split(":", 1)[0] and "://" not in remote
+    if not (remote.startswith("ssh://") or scp_like):
+        return ""
+    path = remote.removesuffix("/").removesuffix(".git").replace(":", "/")
+    return f"https://github.com/{'/'.join(path.split('/')[-2:])}.git"
+
+
+def clone_for(remote: str, folders: list[Path] | None = None) -> Path:
+    """The host's clone of the repository at `remote` (`find_clone`), cloned into the
+    first project folder when the host has none: from `remote`, then from its GitHub
+    https address (`https_address`) when that fails. Git asks nothing while it clones
+    (the server has no terminal to answer in); a refused clone names the command to run
+    on the host."""
+    folders = project_folders() if folders is None else folders
+    found = find_clone(remote, folders)
+    if found:
+        return found
+    key = repo_key(remote)
+    if not folders:
+        raise SessionError(f"the session host has no clone of {key} and no projects folder")
+    dest = folders[0] / key.split("/")[-1]
+    if dest.exists():
+        raise SessionError(
+            f"the session host has no clone of {key}, and {dest} is taken by something else: "
+            f"clone it in another of {', '.join(str(f) for f in folders)}"
+        )
+    folders[0].mkdir(parents=True, exist_ok=True)
+    quiet = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+    tried = []
+    for address in dict.fromkeys(x for x in (remote.strip(), https_address(remote)) if x):
+        cloned = _git(folders[0], "clone", address, str(dest), timeout=CLONE_TIMEOUT, env=quiet)
+        if not cloned.returncode:
+            return dest
+        tried.append(f"{address}: {cloned.stderr.strip()}")
+    last = https_address(remote) or remote.strip()
+    raise SessionError(
+        f"the session host has no clone of {key} and could not clone it:\n"
+        + "\n".join(tried)
+        + f"\nRun `git clone {last} {dest}` on the session host"
+    )
 
 
 def _checked_out(clone: Path, branch: str) -> Path | None:

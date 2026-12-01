@@ -113,10 +113,18 @@ request transcript described below. The host starts an agent on this skill,
 in its own clone of the repository, on the branch and at the commit this
 computer pushed. Tell the user the address the command prints, where the
 session appears within a minute, and stop: that agent drives the session,
-and you arm no comment channel. When the command refuses (uncommitted
-changes, a branch not pushed, no clone on the host), give the user its
-message as it is and stop; commit or push nothing yourself. A request to
-resume an existing session gets the same answer: its agent runs on the host.
+and you arm no comment channel. When the command refuses, give the user its
+message as it is and stop; commit or push nothing yourself. The message
+lists every problem it found, each with the command that fixes it. A problem
+of this computer (uncommitted changes, a branch not pushed) is fixed here; a
+problem of the host (a clone it could not make, a checkout with changes of
+its own) names a command to run on the host, which you cannot reach: hand
+that command to the user. When the user then asks you to push, run the push
+the message gives, never a forced one: a branch that diverged from its
+remote branch (after a rebase) goes up under a new name, `git push -u origin
+HEAD:<branch>-2`, unless the user asks for the forced push themselves. A
+request to resume an existing session gets the same answer: its agent runs
+on the host.
 
 A request that ends with `[request transcript: <path>]` was handed off to
 this machine: leave that bracket out of the initial request, and pass

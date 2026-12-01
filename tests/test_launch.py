@@ -132,20 +132,71 @@ def test_repo_state_refuses_what_the_host_could_not_fetch(repos):
         launch.repo_state(str(computer))
     git(computer, "add", "new.txt")
     git(computer, "commit", "-m", "new")
-    with pytest.raises(SessionError, match="not pushed"):
+    with pytest.raises(SessionError, match="git push origin main"):
         launch.repo_state(str(computer))
     git(computer, "checkout", "-b", "feat/x")
-    with pytest.raises(SessionError, match="not pushed"):
+    with pytest.raises(SessionError, match="not on the remote"):
         launch.repo_state(str(computer))
     git(computer, "push", "-u", "origin", "feat/x")
     assert launch.repo_state(str(computer))["branch"] == "feat/x"
 
 
+def test_repo_state_lists_every_problem_at_once(repos):
+    computer, _, _ = repos
+    git(computer, "checkout", "-b", "feat/x")
+    (computer / "new.txt").write_text("x")
+    with pytest.raises(SessionError) as e:
+        launch.repo_state(str(computer))
+    assert "uncommitted" in str(e.value) and "not on the remote" in str(e.value)
+
+
+def test_a_branch_that_follows_a_remote_branch_of_another_name_is_pushed(repos):
+    computer, _, _ = repos
+    git(computer, "checkout", "-b", "local-name")
+    (computer / "x.txt").write_text("x")
+    git(computer, "add", "x.txt")
+    git(computer, "commit", "-m", "x")
+    git(computer, "push", "-u", "origin", "HEAD:remote-name")
+    assert launch.repo_state(str(computer))["branch"] == "remote-name"
+
+
+def test_a_rebased_branch_is_told_to_go_up_under_a_new_name(repos):
+    computer, _, _ = repos
+    git(computer, "checkout", "-b", "feat")
+    (computer / "x.txt").write_text("x")
+    git(computer, "add", "x.txt")
+    git(computer, "commit", "-m", "x")
+    git(computer, "push", "-u", "origin", "feat")
+    git(computer, "commit", "--amend", "-m", "x again")
+    with pytest.raises(SessionError, match="diverged") as e:
+        launch.repo_state(str(computer))
+    assert "git push -u origin HEAD:feat-2" in str(e.value)
+    git(computer, "push", "-u", "origin", "HEAD:feat-2")
+    assert launch.repo_state(str(computer))["branch"] == "feat-2"
+
+
 def test_the_host_finds_its_clone_by_the_remote(repos, tmp_path):
     _, projects, clone = repos
     assert launch.find_clone("git@github.com:Me/shop.git", [projects]) == clone
-    with pytest.raises(SessionError, match="no clone of me/other"):
-        launch.find_clone("git@github.com:me/other.git", [projects])
+    assert launch.find_clone("git@github.com:me/other.git", [projects]) is None
+
+
+def test_an_ssh_address_has_a_github_https_address():
+    ssh = ("git@github.com:Me/shop.git", "ssh://git@github.com/Me/shop.git", "git@gh-shop:Me/shop")
+    for x in ssh:
+        assert launch.https_address(x) == "https://github.com/Me/shop.git"
+    assert launch.https_address("https://github.com/Me/shop.git") == ""
+    assert launch.https_address("/srv/git/shop.git") == ""
+
+
+def test_the_host_clones_a_repository_it_has_no_clone_of(repos, tmp_path):
+    remote = tmp_path / "me" / "shop.git"
+    projects = tmp_path / "elsewhere"
+    clone = launch.clone_for(str(remote), [projects])
+    assert clone == projects / "shop" and (clone / "a.txt").exists()
+    assert launch.clone_for(str(remote), [projects]) == clone
+    with pytest.raises(SessionError, match="git clone"):
+        launch.clone_for(str(tmp_path / "me" / "gone.git"), [projects])
 
 
 def test_checkout_moves_the_checked_out_branch_to_the_pushed_commit(repos):
