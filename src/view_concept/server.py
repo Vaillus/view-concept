@@ -261,7 +261,7 @@ def launch_session(body: LaunchIn) -> dict[str, Any]:
     in no repository."""
     try:
         if body.remote:
-            folder = str(launch.checkout(launch.find_clone(body.remote), body.branch, body.commit))
+            folder = str(launch.checkout(launch.clone_for(body.remote), body.branch, body.commit))
         elif body.project:
             folder = body.project
         elif body.skill == "view-concept":

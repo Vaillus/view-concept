@@ -373,7 +373,7 @@ def test_launch_opens_a_terminal_in_the_project(client, tmp_path, monkeypatch):
 def test_a_handoff_starts_the_agent_in_the_host_clone(client, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(server.launch, "open_terminal", lambda *a: opened.append(a))
-    monkeypatch.setattr(server.launch, "find_clone", lambda remote: tmp_path / "shop")
+    monkeypatch.setattr(server.launch, "clone_for", lambda remote: tmp_path / "shop")
     monkeypatch.setattr(server.launch, "checkout", lambda clone, branch, commit: clone / branch)
     monkeypatch.setattr(server.launch, "TRANSCRIPTS", tmp_path / "launches")
     monkeypatch.setattr(server.launch, "WORKDIR", tmp_path / "workdir")
