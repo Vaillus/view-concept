@@ -11,6 +11,7 @@ app.js            # the session page's script: rendering, comments, batches, the
 app.css           # the session page's rules, semantic colour tokens only
 sidebar.js        # the sessions sidebar, grouped by project, on both pages
 metrics.js        # the Metrics tab of a feature
+dictation.js      # the microphone button of a text box, on both pages: records and inserts the transcribed text
 frame.js          # the script written into every section frame (see below)
 frame.css         # the base style and component kit of a section frame
 published.html    # template of a published page

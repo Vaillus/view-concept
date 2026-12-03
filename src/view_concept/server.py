@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import channel, frame, gate, launch, metrics, publish, push, threads
+from . import channel, dictation, frame, gate, launch, metrics, publish, push, threads
 from .render import md, render_page, spans_over
 from .store import (
     BLOCKING_PINS,
@@ -153,6 +153,29 @@ def push_key() -> dict[str, str]:
         return {"key": push.public_key()}
     except push.PushError as e:
         raise HTTPException(503, str(e)) from e
+
+
+@app.get("/api/dictation")
+def dictation_state() -> dict[str, bool]:
+    return {"enabled": dictation.enabled()}
+
+
+@app.post("/api/dictation")
+async def dictate(request: Request) -> dict[str, str]:
+    """Transcribe a recording: the request's body is the audio, its Content-Type the
+    container the browser recorded in."""
+    if not dictation.enabled():
+        raise HTTPException(503, f"dictation is off: {dictation.URL_ENV} is not set")
+    audio = await request.body()
+    if not audio:
+        raise HTTPException(400, "empty recording")
+    if len(audio) > dictation.MAX_BYTES:
+        raise HTTPException(413, "recording too long")
+    kind = request.headers.get("content-type", "")
+    try:
+        return {"text": await asyncio.to_thread(dictation.transcribe, audio, kind)}
+    except dictation.DictationError as e:
+        raise HTTPException(502, str(e)) from e
 
 
 class UnsubscribeIn(BaseModel):
