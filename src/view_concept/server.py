@@ -536,10 +536,10 @@ def section_view(
         if editable:
             view["rewrites"] = rewrites_shown(text, seen, edits or [], html=True)
         return view
-    page, spans = render_page(text) if editable else (md.render(text), {})
+    page, stretches = render_page(text) if editable else (md.render(text), {})
     view: dict[str, Any] = {"md": text, "html": page, "updated": text != seen}
     if editable:
-        view["blocks"] = spans
+        view["stretches"] = stretches
         view["rewrites"] = rewrites_shown(text, seen, edits or [])
     if view["updated"]:
         view["seen_html"] = md.render(seen)
@@ -629,7 +629,7 @@ def section_document(slug: str, name: str) -> HTMLResponse:
         raise HTTPException(404, f"no HTML section {name!r}")
     text = s.section_files()[sid].read_text(encoding="utf-8")
     if sid in s.explanation_sections():
-        text = frame.mark_blocks(text)
+        text = frame.mark_document(text)
     return HTMLResponse(
         frame.inject(text, FRAME_HEAD),
         headers={"Cache-Control": "no-store", **FRAME_SANDBOX_HEADER},
@@ -670,52 +670,30 @@ def write_doc(slug: str, body: DocIn) -> dict[str, bool]:
 
 class EditIn(BaseModel):
     section: str
-    # The section's whole file as the block opened: the file must still hold it.
+    # The section's whole file as the stretch opened: the file must still hold it.
     base: str
-    # A Markdown block: its source span and its new editable text.
-    span: str = ""
-    text: str | None = None
-    # An HTML block: its block mark and its runs of text at open and at save.
-    block: int = 0
-    before: list[str] | None = None
-    after: list[str] | None = None
-    # Where a typed line break makes it two: (run, offset into its after) each.
-    splits: list[tuple[int, int]] | None = None
-    # The user emptied it: delete it.
-    delete: bool = False
-    # An edit that changed its tags: its whole content, one HTML string per block it became.
-    content: list[str] | None = None
-    # A Markdown block joined to the block before it (a Backspace at its start).
-    merge: bool = False
+    # The stretch (the text between two figures): its span in a Markdown section, its
+    # number in an HTML section.
+    stretch: str
+    # Its new text: Markdown, or HTML as the frame serialized it; blank deletes it.
+    text: str
 
 
 @app.post("/api/s/{slug}/edit")
 def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
-    """Save an inline edit of one block of an explanation section (store.py
-    `save_inline_edit`). 423 while the last batch reads « processing », 409 when the file
-    or the block changed since the block opened, 400 for a body that does not fit the
-    section. `edit` is the edit record's entry, null when nothing changed or the edit went
-    back to its before. A save that wrote the file also returns `md`, the section's file
-    after it, and `view`, the section as the state gives it (`section_view`), which the
-    page renders at once instead of reading the whole state again; for a Markdown block,
-    `spans` is the spans of the blocks the saved text covers, by which the page keeps
-    the block open."""
+    """Save an inline edit of one stretch of an explanation section (store.py
+    `save_stretch_edit`). 423 while the last batch reads « processing », 409 when the file
+    or the stretch changed since it opened, 400 for a section that is no written
+    explanation section. `edit` is the edit record's entry, null when nothing changed or
+    the edit went back to its before. A save that wrote the file also returns `md`, the
+    section's file after it, and `view`, the section as the state gives it
+    (`section_view`), which the page renders at once instead of reading the whole state
+    again; in a Markdown section, `stretch` is the stretch's new span ("" once deleted),
+    on which the page keeps it open."""
     out: dict[str, Any] = {}
+    s = get_session(slug)
     try:
-        edit = get_session(slug).save_inline_edit(
-            body.section,
-            body.base,
-            span=body.span,
-            text=body.text,
-            block=body.block,
-            before=body.before,
-            after=body.after,
-            splits=body.splits,
-            delete=body.delete,
-            content=body.content,
-            merge=body.merge,
-            out=out,
-        )
+        edit = s.save_stretch_edit(body.section, body.base, body.stretch, body.text, out=out)
     except InlineEditLocked as e:
         raise HTTPException(423, str(e)) from e
     except EditConflict as e:
@@ -723,10 +701,9 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
     except SessionError as e:
         raise HTTPException(400, str(e)) from e
     if "md" in out:
-        s = get_session(slug)
         record = [e for e in s.read_inline_edits() if e.get("section") == body.section]
         seen = s.read_seen({body.section: out["md"]})[body.section]
-        html = not body.span
+        html = body.section in s.html_sections()
         out["view"] = section_view(out["md"], seen, html=html, editable=True, edits=record)
     return {"ok": True, "edit": edit, **out}
 

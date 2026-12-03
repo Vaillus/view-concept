@@ -293,8 +293,8 @@ a.cite code { color: var(--info); background: var(--infobg); }
 .doc-edit-text { min-height: 60vh; font-size: 13px; line-height: 1.5; tab-size: 2; }
 .doc-edit-note { margin: 0; font-size: 12px; color: var(--warn); }
 .doc-edit-actions { display: flex; gap: 6px; }
-/* inline edit: the « edit » mark beside a block tapped (touch controls), and the open
-   block's editor in place of the block's own text, in the text's own type and place */
+/* inline edit: the « edit » mark beside a stretch tapped (touch controls), and the open
+   stretch's editor in place of its text, in the text's own type and place */
 .edit-mark { position: fixed; z-index: 7; padding: 0 6px; font-size: 11px; line-height: 18px; color: var(--muted);
              background: var(--bg); border: 1px solid var(--line); cursor: pointer; }
 .edit-mark:hover { color: var(--accent); border-color: var(--accent); }
@@ -310,6 +310,10 @@ a.cite code { color: var(--info); background: var(--infobg); }
 .block-editor .cm-editor .cm-cursor { border-left-color: var(--ink); }
 .block-editor .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
 .block-editor .cm-editor .cm-selectionLayer .cm-selectionBackground { background: var(--accentbg); }
+.block-editor .cm-vc-h1, .block-editor .cm-vc-h2 { font-size: 15px; font-weight: bold; }
+.block-editor .cm-vc-h3, .block-editor .cm-vc-h4, .block-editor .cm-vc-h5, .block-editor .cm-vc-h6 { font-weight: bold; color: var(--ink-dim); }
+.block-editor .cm-vc-quote { padding-left: 12px; border-left: 2px solid var(--line-strong); color: var(--ink-dim); }
+.block-editor .cm-vc-marker { color: var(--muted); }
 .cm-vc-strong { font-weight: bold; }
 .cm-vc-em { font-style: italic; }
 .cm-vc-code { background: var(--neutralbg); color: var(--neutralink); }

@@ -66,7 +66,7 @@ def test_kit_classes_are_defined() -> None:
         assert cls in selectors, cls
 
 
-# ---- block marks and runs of text ----
+# ---- block marks and stretches ----
 
 GATE = """<html><head><style>p { color: red }</style></head><body>
 <h2>The gate</h2>
@@ -98,80 +98,11 @@ def test_block_marks_number_the_blocks_written_in_the_file():
     assert "<p>kept for later</p>" in marked and '"<p>42</p>"' in marked
 
 
-def _texts(n: int) -> list[str]:
-    runs = frame.block_runs(GATE, n)
-    assert runs is not None
-    return runs.texts
-
-
-def test_a_blocks_runs_of_text_stop_at_its_nested_block():
-    runs = frame.block_runs(GATE, 3)
-    assert runs is not None
-    assert runs.texts == ["the ratio ", "r"]  # " per segment", after the nested list, is none
-    assert GATE[slice(*runs.content)] == "the ratio <em>r</em>"
-    assert _texts(2) == [  # entities decoded, as the frame reads them
-        "A gate removes segments that are mostly ",
-        "silence",
-        " & noise.",
-    ]
-    assert _texts(5) == ["two\n"]  # closed by the next <li>
-    assert _texts(8) == ["b < c"]
-    assert frame.block_runs(GATE, 9) is None
-
-
-def test_replacing_runs_keeps_the_tags_and_escapes_the_new_text():
-    after = ["A gate drops a segment when its ", "silence", " ratio < 1 & more."]
-    new, before, written = frame.replace_runs(GATE, 2, after)
-    assert before == "A gate removes segments that are mostly <strong>silence</strong> &amp; noise."
-    assert written == (
-        "A gate drops a segment when its <strong>silence</strong> ratio &lt; 1 &amp; more."
-    )
-    assert new == GATE.replace(before, written)
-
-
-def test_a_split_makes_two_blocks_of_the_same_tag_and_drops_the_id():
-    doc = '<ul>\n  <li id="a" class="k">one <b>two</b> three four</li>\n</ul>'
-    out, before, after = frame.replace_runs(doc, 1, ["one ", "two", " three four"], [(2, 6)])
-    assert out == (
-        '<ul>\n  <li id="a" class="k">one <b>two</b> three</li>\n  <li class="k">four</li>\n</ul>'
-    )
-    assert before == "one <b>two</b> three four"
-    assert after == 'one <b>two</b> three</li>\n  <li class="k">four'
-
-
-def test_a_split_goes_only_in_the_blocks_own_text_with_text_on_both_sides():
-    doc = "<p>A <b>bold</b> word.</p><h2>Title here</h2>"
-    for n, after, splits in [
-        (1, ["A ", "bold", " word."], [(1, 2)]),  # inside <b>
-        (1, ["A ", "bold", " word."], [(2, 6)]),  # nothing after it
-        (2, ["Title here"], [(0, 5)]),  # a heading does not split
-    ]:
-        with pytest.raises(ValueError):
-            frame.replace_runs(doc, n, after, splits)
-
-
-def test_deleting_a_block_removes_its_line_and_empties_a_cell():
-    doc = "<p>Keep.</p>\n  <p>Drop <i>me</i>.</p>\n<table><tr><td>x</td></tr></table>"
-    out, gone, _ = frame.delete_block(doc, 2)
-    assert out == "<p>Keep.</p>\n<table><tr><td>x</td></tr></table>"
-    assert gone == "<p>Drop <i>me</i>.</p>"
-    assert frame.delete_block(doc, 3)[0].endswith("<td></td></tr></table>")
-    with pytest.raises(ValueError):
-        frame.delete_block("<ul><li>a<ul><li>b</li></ul></li></ul>", 1)
-
-
 def test_an_element_the_file_holds_empty_gets_no_mark():
     doc = '<table><tr><td>a</td><td id="n">  </td><td></td></tr></table><p>b</p>'
     marked = frame.mark_blocks(doc)
     assert re.findall(r'<(\w+) data-block="(\d+)"', marked) == [("td", "1"), ("p", "2")]
     assert '<td id="n">  </td><td></td>' in marked
-    assert _runs(doc, 2) == ["b"]
-
-
-def _runs(doc: str, n: int) -> list[str]:
-    runs = frame.block_runs(doc, n)
-    assert runs is not None
-    return runs.texts
 
 
 def test_a_passage_of_the_file_is_found_in_the_blocks_it_overlaps():
@@ -182,14 +113,50 @@ def test_a_passage_of_the_file_is_found_in_the_blocks_it_overlaps():
     assert frame.marks_over(doc, at, at + 6) == [3]
 
 
-def test_an_edit_that_changed_the_tags_replaces_the_whole_content():
-    doc = '<p id="a">Each <b>extension</b> is scored.</p>\n<ul><li>x<ul><li>y</li></ul></li></ul>'
-    out, before, after = frame.replace_content(doc, 1, ["Each extension is <i>kept</i>."])
-    assert out.startswith('<p id="a">Each extension is <i>kept</i>.</p>\n')
-    assert before == "Each <b>extension</b> is scored."
-    two = frame.replace_content(doc, 1, ["One. ", " Two."])[0]
-    assert two.startswith('<p id="a">One.</p>\n<p>Two.</p>\n')
+STRETCHY = """<style>.x { color: red }</style>
+<h2>The gate</h2>
+<p>A gate <b>drops</b> segments.</p>
+<ol class="steps"><li>Measure.</li><li>Drop.</li></ol>
+
+<figure><div class="panel"><b id="v"></b><input type="range"></div>
+<figcaption>Drawn by the script.</figcaption></figure>
+<p>After the figure.</p>
+<div class="callout"><div class="label">verdict</div><p>Keep it.</p></div>
+<div class="panel"><span id="out"></span> filled by a script</div>
+<script>document.getElementById("out").textContent = "42";</script>
+"""
+
+
+def test_figures_and_boxes_cut_an_html_section_into_stretches():
+    found = frame.stretches(STRETCHY)
+    texts = [STRETCHY[s.start : s.end] for s in found]
+    assert texts == [
+        "<h2>The gate</h2>\n<p>A gate <b>drops</b> segments.</p>\n"
+        '<ol class="steps"><li>Measure.</li><li>Drop.</li></ol>',
+        "<p>After the figure.</p>",
+        '<div class="label">verdict</div><p>Keep it.</p>',  # a box of text: its content
+    ]
+    # The panel a script fills (an id, an empty element) is no stretch, nor the figure.
+    assert [s.box is not None for s in found] == [False, False, True]
+
+
+def test_the_frame_copy_wraps_a_run_and_marks_a_box():
+    marked = frame.mark_document(STRETCHY)
+    assert '<div class="vc-stretch" data-stretch="1"><h2 data-block="1">The gate</h2>' in marked
+    assert "</ol></div>\n\n<figure>" in marked
+    assert '<div data-stretch="3" class="callout"><div class="label">' in marked
+    unmarked = re.sub(r' data-(block|stretch)="\d+"', "", marked)
+    assert (
+        re.sub(r'<div class="vc-stretch">|(?<=</ol>)</div>|(?<=figure.</p>)</div>', "", unmarked)
+        == STRETCHY
+    )
+
+
+def test_a_stretch_save_replaces_its_html_and_a_blank_one_deletes_it():
+    new, before, after = frame.replace_stretch(STRETCHY, 2, "<p>After the <i>figure</i>.</p>")
+    assert (before, after) == ("<p>After the figure.</p>", "<p>After the <i>figure</i>.</p>")
+    assert new == STRETCHY.replace(before, after)
+    gone = frame.replace_stretch(STRETCHY, 3, "<p> </p>")[0]
+    assert "callout" not in gone and '<p>After the figure.</p>\n<div class="panel">' in gone
     with pytest.raises(ValueError):
-        frame.replace_content(doc, 1, ["One.", "<b> </b>"])  # a part with no text
-    with pytest.raises(ValueError):
-        frame.replace_content(doc, 2, ["x"])  # holds a nested list
+        frame.replace_stretch(STRETCHY, 4, "<p>x</p>")
