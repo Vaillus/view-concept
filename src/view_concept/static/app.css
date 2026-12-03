@@ -467,6 +467,20 @@ body.resizing-corner { cursor: nwse-resize; user-select: none; }
 .composer { position: absolute; z-index: 11; width: 360px; background: var(--bg); border: 1px solid var(--accent); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .composer-quote { font-size: 12px; line-height: 17px; color: var(--ink-dim); font-style: italic; max-height: 6em; overflow: hidden; }
 .composer-actions { display: flex; justify-content: flex-end; gap: 6px; }
+/* The microphone of a text box (dictation.js): shown only when dictation is on. */
+.mic { display: none; align-items: center; padding: 2px 7px; color: var(--ink-dim); }
+body.dictation .mic { display: inline-flex; }
+.composer-actions .mic { margin-right: auto; }
+/* In a draft comment of the batch box the microphone sits in the corner, under the « × ». */
+.mic.corner { position: absolute; right: 2px; bottom: 2px; border: 0; padding: 2px 4px; }
+body.dictation .comment.draft .c-text { padding-right: 22px; }
+.send-row { display: flex; gap: 6px; }
+.send-row #send { flex: 1; }
+/* While it records the button is lit: filled, and it pulses. */
+.btn.mic.recording, .btn.mic.recording:hover { background: var(--danger); border-color: var(--danger); color: var(--bg);
+                                               animation: mic-pulse 1.2s ease-in-out infinite; }
+@keyframes mic-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .btn.mic.recording { animation: none; } }
 .tip { position: absolute; z-index: 12; max-width: 420px; background: var(--raised); border: 1px solid var(--line-strong);
        padding: 8px 10px; font-size: 12px; line-height: 18px; pointer-events: none; }
 .tip-term { font-weight: bold; color: var(--ink); margin-bottom: 2px; }

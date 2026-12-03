@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from view_concept import frame, server
+from view_concept import dictation, frame, server
 from view_concept.store import Session, SessionError
 
 
@@ -964,3 +965,40 @@ def test_a_section_not_open_for_edits_carries_no_rewrite(client, session):
     session.plan_path.write_text(json.dumps(plan))
     rewrite_edit(session, "s1", "Mine.", "L'attention.")
     assert "rewrites" not in client.get("/api/s/kv-cache").json()["sections"]["s1"]
+
+
+def test_dictation_is_off_without_a_transcription_server(client, monkeypatch):
+    monkeypatch.delenv(dictation.URL_ENV, raising=False)
+    assert client.get("/api/dictation").json() == {"enabled": False}
+    assert client.post("/api/dictation", content=b"audio").status_code == 503
+
+
+def test_dictation_sends_the_recording_to_the_transcription_server(client, monkeypatch):
+    sent = {}
+
+    def urlopen(request, timeout):
+        sent.update(url=request.full_url, body=request.data, headers=dict(request.header_items()))
+        return io.BytesIO(json.dumps({"text": " Bonjour. "}).encode())
+
+    monkeypatch.setenv(dictation.URL_ENV, "http://stt.test/v1/")
+    monkeypatch.setenv(dictation.KEY_ENV, "local")
+    monkeypatch.setattr(dictation.urllib.request, "urlopen", urlopen)
+    assert client.get("/api/dictation").json() == {"enabled": True}
+    assert client.post("/api/dictation", content=b"").status_code == 400
+    kind = {"content-type": "audio/mp4;codecs=mp4a"}
+    r = client.post("/api/dictation", content=b"AUDIO", headers=kind)
+    assert r.status_code == 200 and r.json() == {"text": "Bonjour."}
+    assert sent["url"] == "http://stt.test/v1/audio/transcriptions"
+    assert sent["headers"]["Authorization"] == "Bearer local"
+    assert b'filename="dictation.mp4"' in sent["body"] and b"\r\n\r\nAUDIO\r\n--" in sent["body"]
+    assert b'name="model"\r\n\r\nwhisper-1\r\n' in sent["body"]
+
+
+def test_dictation_reports_a_transcription_server_that_fails(client, monkeypatch):
+    def urlopen(request, timeout):
+        raise OSError("connection refused")
+
+    monkeypatch.setenv(dictation.URL_ENV, "http://stt.test/v1")
+    monkeypatch.setattr(dictation.urllib.request, "urlopen", urlopen)
+    r = client.post("/api/dictation", content=b"AUDIO")
+    assert r.status_code == 502 and "connection refused" in r.json()["detail"]

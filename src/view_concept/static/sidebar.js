@@ -157,7 +157,7 @@
     skill.addEventListener("change", showTree);
     showTree();
     const go = h("button", { class: "btn primary", text: "Start" });
-    const close = () => box.remove();
+    const close = () => { cancelDictation(request); box.remove(); };
     async function start() {
       const text = request.value.trim();
       if (!text) { request.focus(); return; }
@@ -188,7 +188,7 @@
         h("label", { text: "request" }), request,
         treeLabel, tree,
         err,
-        h("div", { class: "composer-actions" }, h("button", { class: "btn", text: "Cancel", onclick: close }), go)));
+        h("div", { class: "composer-actions" }, micButton(request), h("button", { class: "btn", text: "Cancel", onclick: close }), go)));
     box.addEventListener("click", (e) => { if (e.target === box) close(); });
     document.body.append(box);
     request.focus();

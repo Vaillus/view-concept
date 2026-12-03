@@ -1608,7 +1608,7 @@ function startDocEdit(path) {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveDocEdit(); }
     else if (e.key === "Escape") { e.preventDefault(); cancelDocEdit(); }
   });
-  const box = el("div", { class: "doc-editor" }, ta, note, el("div", { class: "doc-edit-actions" }, save, cancel));
+  const box = el("div", { class: "doc-editor" }, ta, note, el("div", { class: "doc-edit-actions" }, save, cancel, micButton(ta)));
   docEdit = { path, base: v.md || "", box, ta, note, save };
   releaseAnchor();
   renderSections();
@@ -1628,6 +1628,7 @@ function docEditor(path, v) {
 async function saveDocEdit() {
   if (!docEdit) return;
   const edit = docEdit;
+  cancelDictation(edit.ta);
   const v = docsOf().views[edit.path];
   if (!v || !v.exists) { toast(`${edit.path} is no longer in the worktree`); return; }
   // « save anyway »: the file as the page last read it, which the notice told of.
@@ -1649,6 +1650,7 @@ async function saveDocEdit() {
 function cancelDocEdit() {
   if (!docEdit) return;
   if (docEdit.ta.value !== docEdit.base && !confirm("Drop your edit?")) return;
+  cancelDictation(docEdit.ta);
   docEdit = null;
   renderSections();
 }
@@ -3620,7 +3622,16 @@ function openComposer(target, mode = "comment") {
   ta.focus();
 }
 
-function closeComposer() { $("#composer").hidden = true; }
+function closeComposer() {
+  cancelDictation($("#composer textarea"));
+  $("#composer").hidden = true;
+}
+
+// The microphone buttons of the text boxes that are in the page from the start (dictation.js).
+$("#composer .composer-actions").prepend(micButton($("#composer textarea")));
+// The general note's microphone sits beside « Send ».
+$("#send").before(el("div", { class: "send-row" }, micButton($("#note"))));
+$(".send-row").append($("#send"));
 
 /* The keyboard's height, as --keyboard: in the narrow layout the composer and a side
    thread dock across the bottom of the screen, above it. A phone browser that does not
@@ -3757,7 +3768,7 @@ function questionCard(q) {
     q.options.length ? options : null,
     rec && !recOption ? el("div", { class: "q-suggested" }, suggested()) : null,
     ta,
-    el("div", { class: "q-actions" }, el("span", { class: "t-chips", "data-question": q.id }), ask, unclear, skip, button));
+    el("div", { class: "q-actions" }, el("span", { class: "t-chips", "data-question": q.id }), micButton(ta), ask, unclear, skip, button));
   // « use as answer » puts a thread's draft in the box (see applyDraft).
   card._fill = ({ choices: picked, text }) => {
     for (const i of options.querySelectorAll("input")) i.checked = picked.includes(i.value);
@@ -4134,6 +4145,7 @@ function renderDrafts() {
       // Leaving the box: a pending keystroke is saved (it wins), else the file's text shows.
       ta.addEventListener("blur", () => { if (saveTimers.has(node._draft.id)) saveDraft(node._draft); else loadDrafts(); });
       node = el("div", { class: "comment draft", "data-draft": d.id }, quoteLine(d), ta,
+        micButton(ta, "corner"),
         el("button", { class: "c-del", text: "×", title: "Delete", onclick: () => deleteDraft(node._draft) }));
       draftNodes.set(d.id, node);
     }
@@ -4332,6 +4344,7 @@ function openPopover(id) {
 function closePopover() {
   if (popThread) frameThreads.delete(popThread);
   popThread = null;
+  cancelDictationIn($("#thread-pop"));
   $("#thread-pop").hidden = true;
 }
 
@@ -4433,7 +4446,7 @@ function threadCard(t) {
   ta.addEventListener("keydown", (e) => {
     if (sendsOnEnter(e)) { e.preventDefault(); replyThread(t.id); }
   });
-  card.foot = el("div", { class: "t-foot" }, ta, el("div", { class: "t-actions" }, card.del, card.batch, card.draft, card.stop, card.reply));
+  card.foot = el("div", { class: "t-foot" }, ta, el("div", { class: "t-actions" }, card.del, micButton(ta), card.batch, card.draft, card.stop, card.reply));
   card.root.append(card.head, card.msgs, card.error, card.foot);
   cards.set(t.id, card);
   return card;

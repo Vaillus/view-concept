@@ -242,6 +242,8 @@ A **session host** is one machine whose server holds every session and runs ever
 | `VIEW_CONCEPT_PORT` | `5080` (the local port) |
 | `VIEW_CONCEPT_REMOTE_PORT` | `5081` (the remote port, behind the tailnet gate; see **From the phone**) |
 | `VIEW_CONCEPT_OWNER_LOGIN` | unset: the remote port refuses everyone; your Tailscale login |
+| `VIEW_CONCEPT_STT_URL` | unset: no dictation; the base address of a transcription server that speaks OpenAI's API, up to `/v1` (see **Dictation**) |
+| `VIEW_CONCEPT_STT_MODEL` / `VIEW_CONCEPT_STT_KEY` | `whisper-1` / unset (the model name and the API key sent to the transcription server) |
 | `VIEW_CONCEPT_AGENT` | the agent recorded in `agent.json`, else `claude` (`claude`, `codex`, `jazz` or `command`) |
 | `VIEW_CONCEPT_AGENT_COMMAND` | unset; a program that reads a prompt on stdin and prints its answer, run for every side-thread turn and channel request on any agent |
 | `VIEW_CONCEPT_CLAUDE` / `VIEW_CONCEPT_CODEX` / `VIEW_CONCEPT_JAZZ` | `claude` / `codex` / `jazz` (the executables side threads and channel requests run) |
@@ -255,6 +257,10 @@ A **session host** is one machine whose server holds every session and runs ever
 | `VIEW_CONCEPT_PAGES_REPO` | `explanations` (the name of the GitHub repository the first publish creates or clones) |
 
 A **session note** is a session's node in the user's Obsidian vault, off unless `VIEW_CONCEPT_SESSION_NOTES` names a folder of the vault. `view-concept new` then writes `<folder>/<slug>.md` for each session it creates: a frontmatter holding `type: view-concept-session`, the title as an alias, the workflow and the session's page address (`url`), then a line `Liens :` with a wikilink to each session passed with `--link`, which the vault's graph draws as an edge. The note holds no text of the session. A note that exists is never written again: a later `--link` appends its wikilink to that line, so what the user wrote in the note stays. An existing session gets its note only from `view-concept note`.
+
+## Dictation
+
+**Dictation** fills a text box of the page from your voice, off unless `VIEW_CONCEPT_STT_URL` names a **transcription server**: any server that answers `POST <address>/audio/transcriptions` as OpenAI's API does (a local Whisper server, `http://127.0.0.1:8765/v1`). Every multi-line text box of the page then carries a microphone button (the composer, where a comment or a side thread's question is typed, a side thread's reply box, each draft comment and the general note of the batch box, an agent question's answer box, a doc's editor and the launcher's request): a click records, a second click stops, the page sends the recording to the view-concept server, which passes it to the transcription server (`dictation.py`), and the text lands at the cursor, to reread before it is sent. Closing the box drops the recording. The browser never reaches the transcription server itself, so that server can listen on the machine only, and from the phone the recording goes through the remote port like every other request. A browser records only on a page served over HTTPS or from `localhost`, which `tailscale serve` and the local port both are. The server reads its environment when it starts: set the variable in your shell profile, then `view-concept stop`.
 
 ## Agents
 

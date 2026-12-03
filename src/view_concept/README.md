@@ -20,6 +20,7 @@ notes.py       # session notes: one Obsidian note per session, linked to other s
 metrics.py     # run metrics of a feature, read from Claude Code transcripts and the session files
 gate.py        # the tailnet gate on the remote port: only the owner's Tailscale login gets through
 push.py        # web push notices to a phone when a session starts waiting for the user
+dictation.py   # dictation: sends a recording made in the page to a transcription server
 launch.py      # starts a new agent session in a terminal window, from the page or handed off by another computer
 static/        # the page's HTML, CSS and JavaScript (README)
 ```
