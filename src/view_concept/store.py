@@ -1963,10 +1963,11 @@ class Session:
         went back to its before and was dropped.
         `merge` (a Markdown block) deletes the block and appends `text` to the block
         before it in the file (render.merge_blocks): a Backspace at the block's start.
-        `out`, when given, receives the section's file after the save (`md`) and the
-        spans of the blocks the saved text now covers (`spans`, in document order: two
-        when the text split the block, none when it deleted it, the merged block's for
-        a merge), so the page keeps the block open on the file it wrote."""
+        `out`, when given, receives the section's file after the save (`md`) and, for a
+        Markdown block, the spans of the blocks the saved text now covers (`spans`, in
+        document order: two when the text split the block, none when it deleted it, the
+        merged block's for a merge), so the page keeps the block open on the file it
+        wrote."""
         files = self.section_files()
         if section not in self.explanation_sections() or section not in files:
             raise SessionError(f"{section!r} is no written explanation section")
@@ -2010,6 +2011,8 @@ class Session:
                 except ValueError as e:
                     raise SessionError(str(e)) from e
                 offset = runs.content[0]
+                if out is not None:
+                    out.update(md=new)
             else:
                 every = markdown_blocks(base)
                 found = every.get(span)

@@ -887,9 +887,12 @@ def test_an_html_paragraph_splits_on_a_line_break_and_an_emptied_one_is_deleted(
     url = "/api/s/kv-cache/edit"
     body = {"section": "s1", "base": doc, "block": 1, "before": ["One. Two."]}
     split = {**body, "after": ["One. Two."], "splits": [[0, 4]]}
-    assert client.post(url, json=split).status_code == 200
+    r = client.post(url, json=split)
+    assert r.status_code == 200
     doc = (session.sections_dir / "s1.html").read_text()
     assert doc == "<p>One.</p>\n<p>Two.</p>\n<p>Three.</p>\n"
+    # The page renders the section from the answer, its file as the block left it.
+    assert r.json()["md"] == doc and r.json()["view"]["kind"] == "html"
     gone = {"section": "s1", "base": doc, "block": 2, "before": ["Two."], "delete": True}
     r = client.post(url, json=gone)
     assert r.status_code == 200 and r.json()["edit"]["after"] == ""

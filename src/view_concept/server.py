@@ -695,10 +695,11 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
     `save_inline_edit`). 423 while the last batch reads « processing », 409 when the file
     or the block changed since the block opened, 400 for a body that does not fit the
     section. `edit` is the edit record's entry, null when nothing changed or the edit went
-    back to its before; for a Markdown block, `md` is the section's file after the save,
-    `spans` the spans of the blocks the saved text covers, by which the page keeps the
-    block open, and `view` the section as the state gives it (`section_view`), which the
-    page renders at once instead of reading the whole state again."""
+    back to its before. A save that wrote the file also returns `md`, the section's file
+    after it, and `view`, the section as the state gives it (`section_view`), which the
+    page renders at once instead of reading the whole state again; for a Markdown block,
+    `spans` is the spans of the blocks the saved text covers, by which the page keeps
+    the block open."""
     out: dict[str, Any] = {}
     try:
         edit = get_session(slug).save_inline_edit(
@@ -725,7 +726,8 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
         s = get_session(slug)
         record = [e for e in s.read_inline_edits() if e.get("section") == body.section]
         seen = s.read_seen({body.section: out["md"]})[body.section]
-        out["view"] = section_view(out["md"], seen, editable=True, edits=record)
+        html = not body.span
+        out["view"] = section_view(out["md"], seen, html=html, editable=True, edits=record)
     return {"ok": True, "edit": edit, **out}
 
 

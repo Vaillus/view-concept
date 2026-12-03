@@ -1798,12 +1798,17 @@ function liveEditor(lib, parent, text, { oneLine = false, keys = [], changed }) 
    words.
    A block of an HTML section is an element carrying `data-block`, its block mark,
    written by the server on the copy it serves the frame: it opens in the frame itself
-   (frame.js), as its visible text with its inline tags locked. The page's part goes
-   through the edit messages: it tells each frame whether its blocks open (edit-lock),
-   hears a block open (edit-open: the section is marked read, and the one-block rule
-   applies, asking first only when the frame last said the block holds unsaved words,
-   edit-dirty), forgets it when its frame reloads, sends its save (edit-save: the runs of text before and after, with the
-   section's file at open as base) and answers with the result (edit-saved).
+   (frame.js), as its visible text with its inline tags locked, and edits as above but
+   that the caret stays in its frame and a block does not join the one before it. The
+   page's part goes through the edit messages: it tells each frame whether its blocks
+   open (edit-lock), hears a block open (edit-open: the section is marked read, and the
+   block open elsewhere saves and closes first, edit-close with save, answered by
+   edit-closed or edit-kept), sends each save to the server (edit-save: the runs of text
+   before and after, with the section's file the block stands on as base) and answers
+   with the result (edit-saved). A save of the block's words keeps it open, and the
+   frame is not reloaded while it is; a save that changes the blocks reloads the frame,
+   where the block the caret went to opens again (edit-open-at). A frame moved by a
+   render reloads where the browser lacks moveBefore, which closes its open block.
    The lock: while the batch indicator reads « processing » (the last batch sent is not
    recorded done), a role agent may be rewriting any section, so no block opens, in the
    page or in a frame. A block left open when you press « Send » stays open with a
@@ -1887,7 +1892,14 @@ function clickOpensBlock(e) {
 async function settleOpenBlock() {
   const e = blockEdit;
   if (!e) return true;
-  if (e.kind === "html") return dropOpenBlock();
+  if (e.kind === "html") {
+    // The frame saves its block and closes it; the page waits to hear which.
+    if (!e.f.contentWindow) { blockEdit = null; return true; }
+    const closed = new Promise((resolve) => { e.settle = resolve; });
+    e.f.contentWindow.postMessage({ viewConcept: "edit-close", save: true }, "*");
+    setTimeout(() => settleFrameBlock(e, blockEdit !== e), 8000);
+    return closed;
+  }
   const ok = await saveMdBlock(e, { close: true });
   if (!ok && blockEdit === e) toast("This block's words are not saved: see the notice under it");
   return ok;
@@ -2195,18 +2207,33 @@ function postEditLock(id, f = frames.get(id)) {
 
 /* The edit open message: a block of the frame opened. The page closes the block open
    elsewhere (asking first), or has the frame close this one when you keep the other. */
-function frameEditOpen(id, f, d) {
+async function frameEditOpen(id, f, d) {
   const n = Number(d.block);
-  if (!editableSection(id) || editLocked() || !Number.isInteger(n) || !dropOpenBlock()) {
-    if (f.contentWindow) f.contentWindow.postMessage({ viewConcept: "edit-close" }, "*");
-    return;
-  }
-  blockEdit = { kind: "html", section: id, block: n, f, base: state.sections[id].md, dirty: false };
+  const close = () => { if (f.contentWindow) f.contentWindow.postMessage({ viewConcept: "edit-close" }, "*"); };
+  if (!editableSection(id) || editLocked() || !Number.isInteger(n)) { close(); return; }
+  // The caret moved to another block of the same frame: the frame saved the one it left.
+  if (blockEdit && blockEdit.kind === "html" && blockEdit.f === f) { blockEdit.block = n; return; }
+  if (!(await settleOpenBlock())) { close(); return; }
+  blockEdit = { kind: "html", section: id, block: n, f, base: state.sections[id].md, dirty: false, settle: null };
   hideEditMark();
   if (isUpdated(id)) markSeen([id]);
 }
 
-/* The edit save message: the frame checked the tag lock; the server checks the rest. */
+// Ends the wait of settleOpenBlock on the frame's block: `closed`, or kept open.
+function settleFrameBlock(e, closed) {
+  if (!e || !e.settle) return;
+  const done = e.settle;
+  e.settle = null;
+  done(closed);
+}
+
+/* The edit save message: the frame checked the tag lock; the server checks the rest. A
+   save of the block's words alone (`close` false) keeps it open in the frame, which is
+   not reloaded: the block stands on the file the save wrote. Any other save closes it,
+   the frame reloads on the new file, and `reopen` names the block the caret went to,
+   which the page opens in it (see placeFrames). */
+let pendingReopen = null; // { section, block, caret }
+
 async function frameEditSave(id, f, d) {
   const answer = (reply) => { if (f.contentWindow) f.contentWindow.postMessage({ viewConcept: "edit-saved", ...reply }, "*"); };
   const e = blockEdit;
@@ -2217,11 +2244,23 @@ async function frameEditSave(id, f, d) {
   const r = await postEdit({ section: id, base: e.base, block: e.block, before: d.before, after: d.after,
                             splits: Array.isArray(d.splits) ? d.splits : [], delete: d.delete === true,
                             content: Array.isArray(d.content) ? d.content : undefined });
-  if (!r.ok) { answer({ ok: false, status: r.status, error: editRefusal(r) }); return; }
+  if (!r.ok) {
+    answer({ ok: false, status: r.status, error: editRefusal(r) });
+    settleFrameBlock(e, false);
+    return;
+  }
+  if (d.close === false) {
+    if (r.md) e.base = r.md;
+    answer({ ok: true });
+    patchSection(id, r);
+    return;
+  }
   if (blockEdit === e) blockEdit = null;
+  if (d.reopen && Number.isInteger(Number(d.reopen.block))) pendingReopen = { section: id, ...d.reopen };
   answer({ ok: true });
-  toast(d.delete === true ? "Block deleted" : "Block saved");
-  await load();
+  settleFrameBlock(e, true);
+  if (d.delete === true) toast("Block deleted");
+  patchSection(id, r);
 }
 
 /* The edit dirty message: whether the frame's open block holds unsaved words. */
@@ -2233,8 +2272,16 @@ function frameEditDirty(f, d) {
    frame kept through a change of its file reloads now. */
 function frameEditClosed(id, f) {
   if (!blockEdit || blockEdit.kind !== "html" || blockEdit.f !== f) return;
+  const e = blockEdit;
   blockEdit = null;
+  settleFrameBlock(e, true);
   if (state.sections[id] && f.dataset.version !== state.sections[id].version) renderSections();
+}
+
+/* The edit kept message: the frame's block stays open, its save refused (the notice in
+   the frame says why). */
+function frameEditKept(f) {
+  if (blockEdit && blockEdit.kind === "html" && blockEdit.f === f) settleFrameBlock(blockEdit, false);
 }
 
 
@@ -2714,12 +2761,19 @@ function placeFrames() {
     const editing = !!blockEdit && blockEdit.kind === "html" && blockEdit.f === f;
     if (!f || (f.dataset.version !== version && !editing)) {
       if (f) f.remove();
-      f = el("iframe", { class: "frame", sandbox: SANDBOX, allow: "fullscreen", title: titleOf(id),
+      // focus-without-user-activation: a block reopened in a reloaded frame takes the caret.
+      f = el("iframe", { class: "frame", sandbox: SANDBOX, allow: "fullscreen; focus-without-user-activation", title: titleOf(id),
                          "data-version": version, src: `/s/${SLUG}/sections/${encodeURIComponent(id)}.html?v=${version}` });
       f.addEventListener("load", () => {
         // A frame reloaded (moved where moveBefore is missing) lost its open block, unannounced.
         frameEditClosed(id, f);
         postTheme(f); postAnchors(id, f); postChanges(id, f); postTerms(id, f); postPins(id, f); postEditLock(id, f);
+        // The caret left a block whose save reloaded the frame: the block it went to opens.
+        if (pendingReopen && pendingReopen.section === id) {
+          const { block, caret } = pendingReopen;
+          pendingReopen = null;
+          f.contentWindow.postMessage({ viewConcept: "edit-open-at", block: Number(block), caret }, "*");
+        }
       });
       frames.set(id, f);
     }
@@ -2764,6 +2818,7 @@ window.addEventListener("message", (e) => {
   else if (d.viewConcept === "edit-open") frameEditOpen(id, f, d);
   else if (d.viewConcept === "edit-save") frameEditSave(id, f, d);
   else if (d.viewConcept === "edit-dirty") frameEditDirty(f, d);
+  else if (d.viewConcept === "edit-kept") frameEditKept(f);
   else if (d.viewConcept === "edit-closed") frameEditClosed(id, f);
 });
 

@@ -91,20 +91,29 @@
      page, a vault note, a frame opened alone) opens nothing. A block open when the lock
      arrives stays open, under a notice that its save is refused until the batch is done.
    - The edit open (frame -> page), {block}: the reader opened block n (see "inline
-     edit" below). The page marks the section read and keeps one block open in the page:
-     it answers with the edit close when the reader keeps another block open instead.
+     edit" below), by a click or by moving the caret to it from another block of the
+     frame. The page marks the section read and keeps one block open in the page: it
+     saves the block open elsewhere first, and answers with the edit close when that
+     block keeps its words (its save refused).
    - The edit dirty (frame -> page), {dirty}: whether the open block now holds unsaved
-     words, posted each time that flips as the reader types, so the page asks before
-     closing the block only when it does (it cannot ask the frame at that moment).
-   - The edit close (page -> frame): close the open block without saving.
+     words, posted each time that flips as the reader types.
+   - The edit close (page -> frame), {save}: close the open block, saved first with
+     `save` (the reader opened a block elsewhere), else dropped. A save refused keeps
+     it open, and the frame answers with the edit kept (frame -> page).
    - The edit save (frame -> page), {block, before, after, splits}, {block, before,
-     content} or {block, before, delete: true}: ⌘↵ on the open block, its runs of text at open and now and its line
-     breaks, sent only once the tag lock holds, or its deletion when it was emptied. The page posts it
-     to its server and answers with the edit saved, {ok: true} or {ok: false, status,
-     error}: on ok the frame closes the block, else it shows the error under it and
-     keeps your words.
-   - The edit closed (frame -> page): the open block closed, by Esc, the edit close or a
-     save.
+     content} or {block, before, delete: true}, with `close` and `reopen`: the open
+     block's runs of text at open and now and its line breaks, sent only once the tag
+     lock holds, or its deletion when it was emptied. A save of its words alone, as you
+     type, keeps the block open (`close` false); a line break, a deletion or changed
+     tags close it, and `reopen` ({block, caret}) names the block the caret went to. The
+     page posts it to its server and answers with the edit saved, {ok: true} or {ok:
+     false, status, error}: on ok the frame keeps the block open on the runs it saved,
+     or closes it, else it shows the error under it and keeps your words.
+   - The edit open at (page -> frame), {block, caret}: open block n, the caret placed
+     by `caret`: the block a save that closed the open one sent the caret to, once the
+     frame reloaded on the new file.
+   - The edit closed (frame -> page): the open block closed, by Esc, ⌘↵, a click
+     outside it, the edit close or a save.
 
    The channel is the section's script's way to ask an agent for data and draw the answer
    itself, without its section being redrawn: the frame script gives every section a
@@ -471,6 +480,7 @@
   addEventListener("mouseup", function (e) {
     setTimeout(function () {
       var s = postSelection();
+      if (clickOpens(e, s)) return;
       if (!s && !touch && !inEditing(e.target)) clickAt(e.target, e.clientX, e.clientY);
     }, 0);
   });
@@ -793,7 +803,14 @@
            : { viewConcept: "pin-click", pins: [] });
   }
 
-  /* ---- inline edit ---- */
+  /* ---- inline edit ----
+     A block of the section (a paragraph, an item, a heading, a cell: `data-block`)
+     edits in place, as a Markdown section's does in the page: a click opens it with the
+     caret where you clicked (under touch controls, a tap shows « edit » beside it), it
+     saves AUTOSAVE_DELAY after you stop typing and stays open, the arrows at its edge
+     move the caret to the block before or after it in the frame, Enter starts a new
+     paragraph, and Esc or ⌘↵ close it. Only its words change: its inline tags are
+     locked. */
   var editLocked = true; // until the page unlocks it: a frame no page talks to opens nothing
   var editing = null;    // the open block: { el, n, before (its runs at open), rest, shape, original, off, had, saving, dirty, lockNote }
   var RUN_SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1 };
@@ -955,12 +972,7 @@
     markedEl = null;
     if (ui) ui.mark.hidden = true;
   }
-  function hoverBlock(target) {
-    if (ui && target === ui.host) { clearTimeout(markTimer); return; }
-    var b = blockAt(target);
-    if (b) showMark(b);
-    else if (markedEl) hideMark(true);
-  }
+
 
   // The notice under the open block (above it when the frame ends below); "" hides it.
   function notice(text) {
@@ -975,13 +987,90 @@
     u.notice.style.left = (r.left + scrollX) + "px";
   }
 
-  function openBlock(el) {
+  // The line height of a block, in pixels.
+  function lineHeight(el) {
+    var cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight);
+    return isNaN(lh) ? parseFloat(cs.fontSize) * 1.3 : lh;
+  }
+  // The rectangle of the first (or the last) character of a block's runs, or null.
+  function runRect(el, last) {
+    var nodes = runNodes(el).filter(function (n) { return n.data.length; });
+    if (!nodes.length) return null;
+    var n = last ? nodes[nodes.length - 1] : nodes[0], o = last ? n.data.length - 1 : 0;
+    var r = document.createRange();
+    r.setStart(n, o);
+    r.setEnd(n, o + 1);
+    var rs = r.getClientRects();
+    return rs.length ? rs[last ? rs.length - 1 : 0] : null;
+  }
+  // The rectangle of the caret, or null when the selection is not a caret.
+  function caretRect() {
+    var sel = getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
+    var r = sel.getRangeAt(0), rs = r.getClientRects();
+    if (rs.length) return rs[0];
+    var n = r.startContainer;
+    if (n.nodeType !== 3 || !n.data.length) return null;
+    var o = Math.min(r.startOffset, n.data.length - 1), c = document.createRange();
+    c.setStart(n, o);
+    c.setEnd(n, o + 1);
+    rs = c.getClientRects();
+    return rs.length ? rs[0] : null;
+  }
+  // Whether the caret is on the open block's first (up) or last line, as wrapped on screen.
+  function onEdgeLine(el, up) {
+    var c = caretRect(), ref = runRect(el, !up);
+    if (!c || !ref) return !!c && !ref;
+    return Math.abs((up ? c.top - ref.top : c.bottom - ref.bottom)) < lineHeight(el) / 2;
+  }
+  // Whether the caret is at the start (or the end) of the open block's own text.
+  function atEdge(el, end) {
+    var sel = getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+    var nodes = runNodes(el), r = document.createRange(), at = sel.getRangeAt(0);
+    if (!nodes.length) return true;
+    if (end) {
+      var last = nodes[nodes.length - 1];
+      r.setStart(at.startContainer, at.startOffset);
+      r.setEnd(last, last.data.length);
+    } else {
+      r.setStart(nodes[0], 0);
+      r.setEnd(at.startContainer, at.startOffset);
+    }
+    return !r.toString().length;
+  }
+
+  /* Puts the caret of a block just opened: "start", "end", {x, y} the point clicked, or
+     {x, edge} a column on its first (edge "top") or last line. */
+  function placeCaret(el, caret) {
+    var sel = getSelection();
+    if (!sel) return;
+    var nodes = runNodes(el);
+    if (caret && typeof caret.x === "number") {
+      var b = el.getBoundingClientRect(), lh = lineHeight(el);
+      var y = caret.edge === "top" ? b.top + lh / 2 : caret.edge === "bottom" ? b.bottom - lh / 2 : caret.y;
+      var pos = null;
+      if (document.caretRangeFromPoint) pos = document.caretRangeFromPoint(caret.x, y);
+      else if (document.caretPositionFromPoint) {
+        var cp = document.caretPositionFromPoint(caret.x, y);
+        if (cp) { pos = document.createRange(); pos.setStart(cp.offsetNode, cp.offset); }
+      }
+      if (pos && el.contains(pos.startContainer)) { sel.collapse(pos.startContainer, pos.startOffset); return; }
+      caret = caret.edge === "top" ? "start" : "end";
+    }
+    if (caret === "start" && nodes[0]) { sel.collapse(nodes[0], 0); return; }
+    var end = nodes[nodes.length - 1];
+    if (end) sel.collapse(end, end.data.length);
+  }
+
+  function openBlock(el, caret) {
     if (editLocked || editing || !el.hasAttribute("data-block")) return;
     untypesetMath(el);
     var nodes = runNodes(el);
     editing = { el: el, n: Number(el.getAttribute("data-block")), before: textsOf(nodes), rest: restOf(el), shape: shapeOf(el),
                 original: Array.prototype.map.call(el.childNodes, function (c) { return c.cloneNode(true); }),
-                off: [], had: el.getAttribute("contenteditable"), saving: false, dirty: false, lockNote: false };
+                off: [], had: el.getAttribute("contenteditable"), saving: null, resolveSave: null, timer: 0,
+                refused: false, dirty: false, lockNote: false };
     // A nested block is a block of its own: it stays closed.
     Array.prototype.forEach.call(el.querySelectorAll(BLOCK_SEL), function (n) {
       if (n.hasAttribute("contenteditable")) return;
@@ -993,16 +1082,17 @@
     el.setAttribute("data-vc-editing", "");
     hideMark();
     el.focus();
-    var sel = getSelection(), end = nodes[nodes.length - 1];
-    if (sel && end) sel.collapse(end, end.data.length);
+    placeCaret(el, caret || "end");
     post({ viewConcept: "edit-open", block: editing.n });
   }
 
-  // Close the open block: `restore` puts its text back as it was at open.
-  function closeBlock(restore) {
+  // Close the open block: `restore` puts its text back as it was at open; `quiet` (the
+  // caret moving to another block of the frame) tells the page nothing.
+  function closeBlock(restore, quiet) {
     var e = editing;
     if (!e) return;
     editing = null;
+    clearTimeout(e.timer);
     if (restore) {
       var nodes = runNodes(e.el);
       if (shapeOf(e.el) === e.shape && nodes.length === e.before.length) {
@@ -1017,21 +1107,21 @@
     else e.el.setAttribute("contenteditable", e.had);
     e.el.removeAttribute("data-vc-editing");
     notice("");
-    if (document.activeElement === e.el) e.el.blur();
+    if (document.activeElement === e.el && !quiet) e.el.blur();
     typesetMath(e.el);
-    post({ viewConcept: "edit-closed" });
+    if (!quiet) post({ viewConcept: "edit-closed" });
   }
 
   // A run's text as typed: the U+00A0 the browser writes for a typed space turned back
   // into a space, in the part of the run that changed since open (its common start and
   // end with the run at open kept as they were, so a U+00A0 the file held stays).
   function typed(before, now) {
-    if (now.indexOf("\u00a0") < 0) return now;
+    if (now.indexOf(" ") < 0) return now;
     var a = 0, max = Math.min(before.length, now.length);
     while (a < max && before[a] === now[a]) a++;
     var b = 0;
     while (b < max - a && before[before.length - 1 - b] === now[now.length - 1 - b]) b++;
-    return now.slice(0, a) + now.slice(a, now.length - b).replace(/\u00a0/g, " ") + now.slice(now.length - b);
+    return now.slice(0, a) + now.slice(a, now.length - b).replace(/ /g, " ") + now.slice(now.length - b);
   }
   // Whether the open block holds unsaved words: posted to the page each time it flips.
   function checkDirty() {
@@ -1044,65 +1134,125 @@
     e.dirty = dirty;
     post({ viewConcept: "edit-dirty", dirty: dirty });
   }
-
-  function saveBlock() {
+  // The open block saves AUTOSAVE_DELAY after the last change.
+  var AUTOSAVE_DELAY = 800; // ms
+  function autosave() {
     var e = editing;
-    if (!e || e.saving) return;
+    if (!e) return;
+    clearTimeout(e.timer);
+    e.timer = setTimeout(function () { if (editing === e && e.dirty) saveBlock(); }, AUTOSAVE_DELAY);
+  }
+
+  /* Saves the open block, one save at a time: a Promise of true once its words are in the
+     file. A save of its words alone keeps it open, on the runs it saved. A save that
+     changes the blocks (a line break, a deletion, changed tags) closes it, and the frame
+     reloads on the new file: those wait for `close` (Esc, ⌘↵, the caret leaving the
+     block), but a line break, which saves at once. `reopen` ({block, caret}) is the block
+     the page opens in the reloaded frame. */
+  function saveBlock(opts) {
+    opts = opts || {};
+    var e = editing;
+    if (!e) return Promise.resolve(true);
+    if (e.saving) return e.saving.then(function () { return editing === e ? saveBlock(opts) : true; });
+    clearTimeout(e.timer);
+    var msg, stays = false;
     if (emptied(e)) {
-      e.saving = true;
+      if (!opts.close) return Promise.resolve(true);
       notice("deleting…");
-      post({ viewConcept: "edit-save", block: e.n, before: e.before, after: [], delete: true });
-      return;
-    }
-    var st = editState(e);
-    if (st.shape !== e.shape || st.after.length !== e.before.length) {
-      // The tags changed (a paste over a styled word drops it): the whole content goes,
-      // as the screen shows it, unless a nested block makes it more than this block.
-      if (e.el.querySelector(BLOCK_SEL)) {
-        notice("Refused: this block holds a nested list, so only its words can change, not its tags. Undo it (⌘Z), or press Esc to drop your edit.");
-        return;
+      msg = { after: [], delete: true };
+    } else {
+      var st = editState(e);
+      var same = !st.splits.length && st.after.every(function (t, i) { return t === e.before[i]; });
+      if (st.shape !== e.shape || st.after.length !== e.before.length) {
+        if (!opts.close) return Promise.resolve(true);
+        // The tags changed (a paste over a styled word drops it): the whole content goes,
+        // as the screen shows it, unless a nested block makes it more than this block.
+        if (e.el.querySelector(BLOCK_SEL)) {
+          e.refused = true;
+          notice("Refused: this block holds a nested list, so only its words can change, not its tags. Undo it (⌘Z), or press Esc to drop your edit.");
+          return Promise.resolve(false);
+        }
+        notice("saving…");
+        msg = { content: contentParts(e.el) };
+      } else if (st.rest !== e.rest) {
+        e.refused = true;
+        notice("Refused: the text after the nested list is not part of this block. Undo it (⌘Z), or press Esc to drop your edit.");
+        return Promise.resolve(false);
+      } else if (same) {
+        if (opts.close) closeBlock(false);
+        return Promise.resolve(true);
+      } else if (st.splits.length && !opts.close) {
+        return Promise.resolve(true);
+      } else {
+        stays = !opts.close;
+        if (!stays) notice("saving…");
+        msg = { after: st.after, splits: st.splits };
       }
-      e.saving = true;
-      notice("saving…");
-      post({ viewConcept: "edit-save", block: e.n, before: e.before, content: contentParts(e.el) });
-      return;
     }
-    if (st.rest !== e.rest) {
-      notice("Refused: the text after the nested list is not part of this block. Undo it (⌘Z), or press Esc to drop your edit.");
-      return;
-    }
-    var after = st.after;
-    if (!st.splits.length && after.every(function (t, i) { return t === e.before[i]; })) { closeBlock(false); return; }
-    e.saving = true;
-    notice("saving…");
-    post({ viewConcept: "edit-save", block: e.n, before: e.before, after: after, splits: st.splits });
+    msg.viewConcept = "edit-save";
+    msg.block = e.n;
+    msg.before = e.before;
+    msg.close = !stays;
+    if (opts.reopen) msg.reopen = opts.reopen;
+    var sent = msg.after;
+    e.saving = new Promise(function (resolve) {
+      e.resolveSave = function (d) {
+        e.saving = null;
+        if (!d.ok) {
+          e.refused = true;
+          notice(String(d.error || "The save was refused."));
+          resolve(false);
+          return;
+        }
+        e.refused = false;
+        if (!stays) { closeBlock(false); resolve(true); return; }
+        // Open on the runs it saved, the next save stands on them.
+        e.before = sent.slice();
+        e.original = Array.prototype.map.call(e.el.childNodes, function (c) { return c.cloneNode(true); });
+        if (!e.lockNote) notice("");
+        checkDirty();
+        if (e.dirty) autosave();
+        resolve(true);
+      };
+    });
+    post(msg);
+    return e.saving;
   }
 
   function saved(d) {
-    if (!editing) return;
-    editing.saving = false;
-    if (d.ok) closeBlock(false);
-    else notice(String(d.error || "The save was refused."));
+    var e = editing;
+    if (!e || !e.resolveSave) return;
+    var done = e.resolveSave;
+    e.resolveSave = null;
+    done(d);
   }
 
-  var LOCK_NOTE = "A batch is processing: saving is refused until the batch indicator reads « done ». Your words stay here.";
+  // The page asks the open block to close: saved first with `save`, else dropped. A save
+  // refused keeps it open, and the page hears so (the edit kept).
+  function closeAsked(d) {
+    if (!editing) { post({ viewConcept: "edit-closed" }); return; }
+    if (!d.save) { closeBlock(true); return; }
+    saveBlock({ close: true }).then(function (ok) { if (!ok) post({ viewConcept: "edit-kept" }); });
+  }
+
+  var LOCK_NOTE = "A batch is processing: saving waits until the batch indicator reads « done ». Your words stay here.";
   function setEditLock(locked) {
     editLocked = locked;
     if (locked) hideMark();
     var e = editing;
     if (!e || e.saving) return;
     if (locked && !e.lockNote) notice(LOCK_NOTE);
-    else if (!locked && e.lockNote) notice("");
+    else if (!locked && e.lockNote) { notice(""); if (e.dirty) autosave(); }
   }
 
   // Enter in a paragraph or an item: a line break at the caret, in text that is the
-  // block's own; anywhere else, a notice and nothing added.
+  // block's own; anywhere else, a notice and nothing added. True when it broke the line.
   function breakLine() {
     var e = editing;
-    if (!e || e.saving) return;
-    if (e.el.tagName !== "P" && e.el.tagName !== "LI") return;
+    if (!e || e.saving) return false;
+    if (e.el.tagName !== "P" && e.el.tagName !== "LI") return false;
     var sel = getSelection();
-    if (!sel || !sel.rangeCount) return;
+    if (!sel || !sel.rangeCount) return false;
     if (!sel.isCollapsed) document.execCommand("delete");
     var node = sel.focusNode, off = sel.focusOffset;
     if (node === e.el) {
@@ -1112,7 +1262,7 @@
     }
     if (!node || node.nodeType !== 3 || node.parentNode !== e.el || runNodes(e.el).indexOf(node) < 0) {
       notice("A new paragraph starts only in plain text: move the caret out of the link or styled words around it.");
-      return;
+      return false;
     }
     var rest = node.splitText(off), br = document.createElement("br");
     br.setAttribute("data-vc-split", "");
@@ -1120,6 +1270,36 @@
     sel.collapse(rest, 0);
     if (!e.lockNote) notice("");
     checkDirty();
+    return true;
+  }
+
+  // The blocks of the frame in document order, and the one `step` away from the open one.
+  function blockBeside(step) {
+    var all = Array.prototype.slice.call(document.querySelectorAll("[data-block]"));
+    var i = editing ? all.indexOf(editing.el) : -1;
+    return i < 0 ? null : all[i + step] || null;
+  }
+  /* The caret leaves the open block for `target`, placed by `caret`: the open block saves
+     first. A save that closes it (a line break, a deletion, changed tags) reloads the
+     frame, and the page opens the block the caret went to in it (`reopen`). */
+  function moveTo(target, caret, step) {
+    var e = editing;
+    if (!e || !target) return;
+    var st = emptied(e) ? null : editState(e);
+    var changesBlocks = !st || st.splits.length || st.shape !== e.shape || st.after.length !== e.before.length;
+    if (changesBlocks && e.dirty) {
+      // The blocks after it move by the blocks it becomes, less itself.
+      var parts = !st ? 0 : st.shape !== e.shape || st.after.length !== e.before.length ? contentParts(e.el).length : st.splits.length + 1;
+      var to = Number(target.getAttribute("data-block"));
+      var n = step < 0 ? to : to + parts - 1;
+      saveBlock({ close: true, reopen: { block: n, caret: caret } });
+      return;
+    }
+    saveBlock().then(function (ok) {
+      if (!ok || editing !== e) return;
+      closeBlock(false, true);
+      openBlock(target, caret);
+    });
   }
 
   // The open block takes no line but breakLine's, a pasted line break is a space, nothing is dropped in.
@@ -1133,21 +1313,73 @@
     document.execCommand("insertText", false, e.clipboardData.getData("text/plain").replace(/\s*[\r\n]+\s*/g, " "));
   });
   document.addEventListener("drop", function (e) { if (inEditing(e.target)) e.preventDefault(); });
-  document.addEventListener("input", function (e) { if (inEditing(e.target)) checkDirty(); });
+  document.addEventListener("input", function (e) {
+    if (!inEditing(e.target)) return;
+    checkDirty();
+    autosave();
+  });
+
+  /* A click opens the block under it, with the caret where you clicked: a press and
+     release within a few pixels that selects nothing, outside a link and a side thread's
+     passage (which opens the thread). A click in the frame outside any block closes the
+     open one, saving it. */
+  var pressAt = null;
+  addEventListener("mousedown", function (e) { pressAt = { x: e.clientX, y: e.clientY }; }, true);
+  function clickOpens(e, s) {
+    if (touch || s || e.button !== 0 || !pressAt || Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 4) return false;
+    if (inEditing(e.target) || (ui && e.target === ui.host)) return true;
+    if (hit(threadRanges, e.clientX, e.clientY)) return false;
+    var link = e.target && e.target.closest ? e.target.closest("a, button, input, textarea, select, summary, label") : null;
+    var block = !link && e.target && e.target.closest ? e.target.closest("[data-block]") : null;
+    if (!block || editLocked) {
+      if (editing && !link) saveBlock({ close: true });
+      return false;
+    }
+    var caret = { x: e.clientX, y: e.clientY };
+    if (editing) {
+      var all = Array.prototype.slice.call(document.querySelectorAll("[data-block]"));
+      moveTo(block, caret, all.indexOf(block) < all.indexOf(editing.el) ? -1 : 1);
+    } else openBlock(block, caret);
+    return true;
+  }
 
   /* ---- Escape ----
      A click in the frame gives it the focus, so the page never sees the key: the frame
      passes Escape on, and the page closes its pin window as on its own Escape. In an
-     open block, Escape closes the block instead, Enter breaks the line (breakLine) and ⌘↵ saves. */
+     open block, Escape and ⌘↵ save it and close it (Escape drops your words when their
+     save was refused), Enter breaks the line (breakLine) and saves at once, and the
+     arrows at the block's edge move the caret to the block before or after it. */
   addEventListener("keydown", function (e) {
-    if (editing) {
-      if (e.key === "Escape") { e.preventDefault(); closeBlock(true); return; }
-      if (e.key === "Enter") {
+    var ed = editing;
+    if (ed) {
+      if (e.key === "Escape") {
         e.preventDefault();
-        if (e.metaKey || e.ctrlKey) saveBlock();
-        else if (!e.shiftKey && !e.isComposing) breakLine();
+        if (ed.refused) closeBlock(true);
+        else saveBlock({ close: true });
         return;
       }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (e.metaKey || e.ctrlKey) saveBlock({ close: true });
+        else if (!e.shiftKey && !e.isComposing && breakLine()) {
+          // A new paragraph with words after the caret is its own block at once.
+          var st = editState(ed);
+          if (st.splits.length) saveBlock({ close: true, reopen: { block: ed.n + st.splits.length, caret: "start" } });
+        }
+        return;
+      }
+      if (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || ed.saving) return;
+      var up = e.key === "ArrowUp" || e.key === "ArrowLeft";
+      var edge = e.key === "ArrowUp" ? onEdgeLine(ed.el, true) : e.key === "ArrowDown" ? onEdgeLine(ed.el, false)
+        : e.key === "ArrowLeft" ? atEdge(ed.el, false) : e.key === "ArrowRight" ? atEdge(ed.el, true) : false;
+      if (!edge) return;
+      var target = blockBeside(up ? -1 : 1);
+      if (!target) return;
+      e.preventDefault();
+      var c = caretRect(), x = c ? c.left : 0;
+      var caret = e.key === "ArrowUp" ? { x: x, edge: "bottom" } : e.key === "ArrowDown" ? { x: x, edge: "top" }
+        : up ? "end" : "start";
+      moveTo(target, caret, up ? -1 : 1);
       return;
     }
     if (e.key === "Escape") post({ viewConcept: "escape" });
@@ -1166,14 +1398,13 @@
     if (touch) return;
     pointer = { x: e.clientX, y: e.clientY };
     paintChanges(e.target);
-    hoverBlock(e.target);
     // A term under the pointer wins over the rewrite around it.
     var h = hit(termRanges, e.clientX, e.clientY) || rewriteAt(e.clientX, e.clientY);
     hover(h && h[0], h && h[1]);
     // The passage of a thread is clickable: say so with the cursor.
     root.style.cursor = hit(threadRanges, e.clientX, e.clientY) ? "pointer" : "";
   });
-  document.addEventListener("mouseleave", function () { if (!touch) { hover(null); pointer = null; paintChanges(null); if (markedEl) hideMark(true); } });
+  document.addEventListener("mouseleave", function () { if (!touch) { hover(null); pointer = null; paintChanges(null); } });
   // Under touch controls a tap does what a resting pointer does: on a term, its tip; on a
   // changed block, its new words, until a tap elsewhere; on a side thread's passage (off
   // its terms), the thread.
@@ -1210,7 +1441,11 @@
     else if (d.viewConcept === "tap-elsewhere" && touch) { pointer = null; paintChanges(null); }
     else if (d.viewConcept === "channel-answer") answered(d);
     else if (d.viewConcept === "edit-lock") setEditLock(d.locked !== false);
-    else if (d.viewConcept === "edit-close") closeBlock(true);
+    else if (d.viewConcept === "edit-close") closeAsked(d);
+    else if (d.viewConcept === "edit-open-at") {
+      var at = document.querySelector('[data-block="' + Number(d.block) + '"]');
+      if (at) openBlock(at, d.caret);
+    }
     else if (d.viewConcept === "edit-saved") saved(d);
   });
 })();
