@@ -388,7 +388,7 @@ from typing import Any
 
 from . import frame
 from .render import blocks as markdown_blocks
-from .render import md, replace_block
+from .render import md, merge_blocks, replace_block, spans_over
 
 HOME = Path(os.environ.get("VIEW_CONCEPT_HOME", Path.home() / ".view-concept"))
 SESSIONS = HOME / "sessions"
@@ -1941,6 +1941,8 @@ class Session:
         splits: list[tuple[int, int]] | None = None,
         delete: bool = False,
         content: list[str] | None = None,
+        merge: bool = False,
+        out: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Save an inline edit of one block of explanation section `section`, opened on
         its file `base`: a Markdown block by its source span and new editable text
@@ -1958,7 +1960,13 @@ class Session:
         they were. The highlight baseline moves to the new text when it
         was the old file, and the edit record gets the edit, merged with a pending edit
         of the same block. Returns its entry, or None when nothing changed or the edit
-        went back to its before and was dropped."""
+        went back to its before and was dropped.
+        `merge` (a Markdown block) deletes the block and appends `text` to the block
+        before it in the file (render.merge_blocks): a Backspace at the block's start.
+        `out`, when given, receives the section's file after the save (`md`) and the
+        spans of the blocks the saved text now covers (`spans`, in document order: two
+        when the text split the block, none when it deleted it, the merged block's for
+        a merge), so the page keeps the block open on the file it wrote."""
         files = self.section_files()
         if section not in self.explanation_sections() or section not in files:
             raise SessionError(f"{section!r} is no written explanation section")
@@ -1966,6 +1974,8 @@ class Session:
         no_after = after is None and not delete and content is None
         if html and (span or text is not None or before is None or no_after or block < 1):
             raise SessionError(f"{section} is an HTML section: save a block by its mark")
+        if html and merge:
+            raise SessionError(f"{section} is an HTML section: its blocks do not merge")
         if not html and (
             not span or text is None or block or before or after or splits or delete or content
         ):
@@ -2001,17 +2011,31 @@ class Session:
                     raise SessionError(str(e)) from e
                 offset = runs.content[0]
             else:
-                found = markdown_blocks(base).get(span)
+                every = markdown_blocks(base)
+                found = every.get(span)
                 if found is None:
                     raise EditConflict(f"{span} names no block of {section} any more")
-                if text == found.text:
+                if out is not None:
+                    out.update(md=base, spans=[span])
+                if text == found.text and not merge:
                     return None
+                target = found
                 try:
-                    new, old_raw, new_raw = replace_block(base, found, text or "")
+                    if merge:
+                        ordered = sorted(every.values(), key=lambda b: (b.start, b.a))
+                        at = ordered.index(found)
+                        if at == 0:
+                            raise ValueError(f"{span} is the first block of {section}")
+                        target = ordered[at - 1]
+                        new, old_raw, new_raw = merge_blocks(base, target, found, text or "")
+                    else:
+                        new, old_raw, new_raw = replace_block(base, found, text or "")
                 except ValueError as e:
                     raise SessionError(str(e)) from e
-                offset = sum(len(line) + 1 for line in base.split("\n")[: found.start])
-                offset += found.a if found.kind == "cell" else 0
+                offset = sum(len(line) + 1 for line in base.split("\n")[: target.start])
+                offset += target.a if target.kind == "cell" else 0
+                if out is not None:
+                    out.update(md=new, spans=spans_over(new, offset, offset + len(new_raw)))
             if new == base:
                 return None
             files[section].write_text(new, encoding="utf-8")

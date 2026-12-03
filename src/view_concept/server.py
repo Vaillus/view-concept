@@ -685,6 +685,8 @@ class EditIn(BaseModel):
     delete: bool = False
     # An edit that changed its tags: its whole content, one HTML string per block it became.
     content: list[str] | None = None
+    # A Markdown block joined to the block before it (a Backspace at its start).
+    merge: bool = False
 
 
 @app.post("/api/s/{slug}/edit")
@@ -693,7 +695,11 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
     `save_inline_edit`). 423 while the last batch reads « processing », 409 when the file
     or the block changed since the block opened, 400 for a body that does not fit the
     section. `edit` is the edit record's entry, null when nothing changed or the edit went
-    back to its before."""
+    back to its before; for a Markdown block, `md` is the section's file after the save,
+    `spans` the spans of the blocks the saved text covers, by which the page keeps the
+    block open, and `view` the section as the state gives it (`section_view`), which the
+    page renders at once instead of reading the whole state again."""
+    out: dict[str, Any] = {}
     try:
         edit = get_session(slug).save_inline_edit(
             body.section,
@@ -706,6 +712,8 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
             splits=body.splits,
             delete=body.delete,
             content=body.content,
+            merge=body.merge,
+            out=out,
         )
     except InlineEditLocked as e:
         raise HTTPException(423, str(e)) from e
@@ -713,7 +721,12 @@ def save_inline_edit(slug: str, body: EditIn) -> dict[str, Any]:
         raise HTTPException(409, str(e)) from e
     except SessionError as e:
         raise HTTPException(400, str(e)) from e
-    return {"ok": True, "edit": edit}
+    if "md" in out:
+        s = get_session(slug)
+        record = [e for e in s.read_inline_edits() if e.get("section") == body.section]
+        seen = s.read_seen({body.section: out["md"]})[body.section]
+        out["view"] = section_view(out["md"], seen, editable=True, edits=record)
+    return {"ok": True, "edit": edit, **out}
 
 
 @app.get("/api/s/{slug}/events")

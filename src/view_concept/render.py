@@ -254,6 +254,31 @@ def replace_block(text: str, block: Block, new: str) -> tuple[str, str, str]:
     return "\n".join(lines), before, "\n".join(new_lines)
 
 
+def merge_blocks(text: str, prev: Block, block: Block, tail: str) -> tuple[str, str, str]:
+    """`text` with `block` deleted and `tail` (its editable text, as the user left it)
+    appended to the editable text of `prev`, the block before it: a Backspace at the
+    start of a block joins it to the one above. A table cell neither merges nor takes a
+    merge, and a list item holding a nested list or paragraph is not deleted
+    (`_delete_lines`). Returns (the new file, the raw text the merge changed before,
+    after), from `prev`'s first line."""
+    if prev.kind == "cell" or block.kind == "cell":
+        raise ValueError("a table cell does not merge with another block")
+    lines = text.split("\n")
+    deleted, _, _ = _delete_lines(list(lines), block)
+    new, _, _ = replace_block(deleted, prev, prev.text + tail)
+    new_lines = new.split("\n")
+    # The lines both files end with: the changed region stops above them.
+    same = 0
+    while (
+        same < min(len(lines), len(new_lines)) - prev.start
+        and lines[-1 - same] == new_lines[-1 - same]
+    ):
+        same += 1
+    before = "\n".join(lines[prev.start : len(lines) - same])
+    after = "\n".join(new_lines[prev.start : len(new_lines) - same])
+    return new, before, after
+
+
 def spans_over(text: str, start: int, end: int) -> list[str]:
     """The spans of the blocks of `text` whose source overlaps characters start..end-1 of
     it, in document order: where a passage of the file shows in the page's copy."""

@@ -2011,6 +2011,34 @@ def test_a_markdown_inline_edit_writes_its_span_and_moves_the_baseline(gate):
     assert gate.read_seen({})["s1"] == after  # no green on the user's words
 
 
+def test_a_save_tells_the_page_the_file_and_the_spans_its_text_covers(gate):
+    out: dict = {}
+    gate.save_inline_edit("s1", GATE_MD, span="L2-4", text="One.\n\nTwo.", out=out)
+    assert out["md"] == (gate.sections_dir / "s1.md").read_text()
+    assert out["spans"] == ["L2-3", "L4-5"]  # the text split the block in two
+    again: dict = {}
+    gate.save_inline_edit("s1", out["md"], span="L2-3", text="One.", out=again)
+    assert again == {"md": out["md"], "spans": ["L2-3"]}  # nothing changed
+
+
+def test_a_merge_joins_a_block_to_the_one_before_it(gate):
+    out: dict = {}
+    edit = gate.save_inline_edit("s1", GATE_MD, span="L2-4", text="A gate.", merge=True, out=out)
+    after = GATE_MD.replace("\n\nA gate removes segments\nthat are mostly silence.", "A gate.")
+    assert (gate.sections_dir / "s1.md").read_text() == after
+    assert out["spans"] == ["L0-1"]
+    assert edit is not None and edit["offset"] == 0
+    assert edit["before"].startswith("## The gate") and edit["after"] == "## The gateA gate."
+
+
+def test_a_merge_is_refused_at_the_first_block_and_beside_a_cell(gate):
+    with pytest.raises(SessionError):
+        gate.save_inline_edit("s1", GATE_MD, span="L0-1", text="The gate", merge=True)
+    with pytest.raises(SessionError):
+        gate.save_inline_edit("s1", GATE_MD, span="C5:2-3", text="a", merge=True)
+    assert (gate.sections_dir / "s1.md").read_text() == GATE_MD
+
+
 def test_a_cell_edit_escapes_a_typed_pipe(gate):
     edit = gate.save_inline_edit("s1", GATE_MD, span="C7:2-3", text="x | z")
     assert edit is not None and (edit["before"], edit["after"]) == ("x", "x \\| z")

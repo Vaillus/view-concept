@@ -70,13 +70,19 @@ const ready = (d) => d.text.trim() || d.thread;
 
 /* ---------------- data ---------------- */
 
+let patchedAt = 0; // when an inline edit's save last put its section into the state (see "inline edit")
+
 async function load() {
+  const started = Date.now();
   const r = await fetch(`/api/s/${SLUG}`);
   if (!r.ok) {
     $("#model").replaceChildren(el("p", { class: "error", text: `Could not load: ${(await r.json()).detail}` }));
     return;
   }
   const next = await r.json();
+  // A read started before a save put its section in the state may hold the old file:
+  // the change event of that save reads the state again.
+  if (started < patchedAt) return;
   if (state && JSON.stringify(state.plan) !== JSON.stringify(next.plan)) planChanged = true;
   state = next;
   render();
@@ -1732,16 +1738,14 @@ function livePreview(lib) {
   }, { decorations: (p) => p.decorations });
 }
 
-/* A live-preview editor on `text`, in `parent`: ⌘↵ calls save, Esc calls cancel. Enter
-   writes a blank line, which the save turns into a new paragraph (a new item in a list),
-   and Shift+Enter a line break inside the paragraph. A block of one line (`oneLine`: a
-   heading, a table cell) takes no line: Enter adds none, and a line break pasted in
-   becomes a space. An editor emptied and saved deletes its block (a cell stays, empty). */
-function liveEditor(lib, parent, text, { oneLine = false, save, cancel }) {
+/* A live-preview editor on `text`, in `parent`. `keys` are its own keys, which go before
+   CodeMirror's; `changed` is called on each change of its text. Shift+Enter writes a
+   line break inside the paragraph. A block of one line (`oneLine`: a heading, a table
+   cell) takes no line: a line break pasted in becomes a space. */
+function liveEditor(lib, parent, text, { oneLine = false, keys = [], changed }) {
   const { EditorState, Prec } = lib.state;
   const { EditorView, keymap } = lib.view;
   const { history, defaultKeymap, historyKeymap } = lib.commands;
-  const run = (f) => () => { f(); return true; };
   const oneLineFilter = EditorState.transactionFilter.of((tr) => {
     if (!tr.docChanged) return tr;
     const doc = tr.newDoc.toString(), fix = [];
@@ -1751,16 +1755,14 @@ function liveEditor(lib, parent, text, { oneLine = false, save, cancel }) {
   const extensions = [
     history(),
     Prec.highest(keymap.of([
-      { key: "Mod-Enter", run: run(save) },
-      { key: "Ctrl-Enter", run: run(save) },
-      { key: "Escape", run: run(cancel) },
-      ...(oneLine ? [{ key: "Enter", run: () => true }, { key: "Shift-Enter", run: () => true }]
-        : [{ key: "Enter", run: (v) => { v.dispatch(v.state.replaceSelection("\n\n"), { scrollIntoView: true }); return true; } },
-           { key: "Shift-Enter", run: (v) => { v.dispatch(v.state.replaceSelection("\n"), { scrollIntoView: true }); return true; } }]),
+      ...keys,
+      ...(oneLine ? [{ key: "Shift-Enter", run: () => true }]
+        : [{ key: "Shift-Enter", run: (v) => { v.dispatch(v.state.replaceSelection("\n"), { scrollIntoView: true }); return true; } }]),
     ])),
     keymap.of([...defaultKeymap, ...historyKeymap]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ spellcheck: "true" }),
+    EditorView.updateListener.of((u) => { if (u.docChanged && changed) changed(); }),
     livePreview(lib),
     ...(oneLine ? [oneLineFilter] : []),
   ];
@@ -1768,22 +1770,32 @@ function liveEditor(lib, parent, text, { oneLine = false, save, cancel }) {
 }
 
 /* ---------------- inline edit ----------------
-   An inline edit changes one block of an explanation section (a paragraph, a list item,
-   a heading or a table cell) in place, saved straight into the section's file with no
-   agent rewriting it. Pointing at a block that opens shows « edit » in its margin; a
-   click opens the block where it stands. A block of a Markdown section is an element
-   carrying `data-span`, its source span, written by the server's page-only renderer:
-   it opens in the live-preview editor on the block's text (`blocks[span]` of the
-   section's view, its Markdown markers left out); an item's nested list stays under it.
-   One block is open at a time in the page: opening another while yours holds unsaved
-   words asks first, as the Doc tab does for a doc. Opening a block marks its whole
-   section read (as « updated · mark read »), so your own words never show green.
-   ⌘↵ saves (POST /api/s/<slug>/edit with the whole file the block opened on), Esc
-   cancels (asking first when you changed it); no word changed writes nothing. A refused
-   save (409: the file is no longer the one the block opened on) leaves the editor open
-   with your words under a notice: there is no « save anyway », since the span may now
-   point at other text. The editor is one element kept across renders (placed again by
-   placeBlockEditor), so a re-render while you type keeps your words.
+   An inline edit changes the text of an explanation section in place, block by block (a
+   paragraph, a list item, a heading or a table cell), saved straight into the section's
+   file with no agent rewriting it. The text reads as rendered and edits as in Obsidian:
+   a click in a block (a press and release that selects nothing) opens it where it
+   stands, with the caret where you clicked; a drag still selects a passage to comment.
+   A block of a Markdown section is an element carrying `data-span`, its source span,
+   written by the server's page-only renderer: it opens in the live-preview editor on
+   the block's text (`blocks[span]` of the section's view, its Markdown markers left
+   out); an item's nested list stays under it. Under touch controls a tap shows « edit »
+   beside the block instead, which opens it: a tap also shows a term's tip.
+   One block is open at a time, and the caret moves across blocks as across lines: ↑ on
+   the first line of a block or ← at its start opens the block before it (in the next
+   section too), ↓ and → the block after it. Enter starts a new paragraph (a new item in
+   a list), whose own block the caret is in once saved; Backspace at the start of a block
+   joins it to the block before it in its section (the merge, not across a table cell).
+   There is no save step: the block saves AUTOSAVE_DELAY after you stop typing, when
+   another block opens, and on Esc or ⌘↵, which close it (POST /api/s/<slug>/edit with
+   the whole file the block stands on). The server answers with the file it wrote and
+   the block's new span, on which the block stays open, so the next save stands on it. An
+   emptied block is saved only as it closes, which deletes it (a cell stays, empty).
+   Opening a block marks its whole section read (as « updated · mark read »), so your
+   own words never show green. A refused save (409: the file is no longer the one the
+   block stands on, an agent rewrote it) leaves the editor open with your words under a
+   notice; Esc then drops them, asking first. The editor is one element kept across
+   renders (placed again by placeBlockEditor), so a re-render while you type keeps your
+   words.
    A block of an HTML section is an element carrying `data-block`, its block mark,
    written by the server on the copy it serves the frame: it opens in the frame itself
    (frame.js), as its visible text with its inline tags locked. The page's part goes
@@ -1793,15 +1805,17 @@ function liveEditor(lib, parent, text, { oneLine = false, save, cancel }) {
    edit-dirty), forgets it when its frame reloads, sends its save (edit-save: the runs of text before and after, with the
    section's file at open as base) and answers with the result (edit-saved).
    The lock: while the batch indicator reads « processing » (the last batch sent is not
-   recorded done), a role agent may be rewriting any section, so no « edit » mark shows
-   and no block opens, in the page or in a frame. A block left open when you press
-   « Send » stays open with a notice; its save, sent anyway, is refused by the server
-   (423) and the editor keeps your words. */
+   recorded done), a role agent may be rewriting any section, so no block opens, in the
+   page or in a frame. A block left open when you press « Send » stays open with a
+   notice; its saves are refused by the server (423) and the editor keeps your words,
+   saved by the next change once the batch is done. */
 let blockEdit = null;
-// { kind: "md", section, span, base (the section's file at open), text (the block's text at open), oneLine,
-//   box, host, note, save, view (its EditorView once CodeMirror is loaded), error (the last refusal), saving }
+// { kind: "md", section, span, base (the section's file the block stands on), text (the block's text as saved),
+//   oneLine, box, host, note, view (its EditorView once CodeMirror is loaded), error (the last refusal),
+//   timer (the pending autosave), queue (the save in flight) }
 // | { kind: "html", section, block (its mark), f (its frame), base (the section's file at open),
 //     dirty (the frame's last edit dirty: it holds unsaved words) }
+const AUTOSAVE_DELAY = 800; // ms after the last change
 
 // Editing is locked while the last batch is processing (see "the batch indicator").
 const editLocked = () => !!state && !!state.batch && state.batch.state === "processing";
@@ -1810,22 +1824,26 @@ const editableSection = (id) => !!state && id in state.sections && tabOf(id) ===
 const blockDirty = () => !!blockEdit && blockEdit.kind === "md" && !!blockEdit.view
   && blockEdit.view.state.doc.toString() !== blockEdit.text;
 
-/* The « edit » mark: one button, fixed beside the block under the pointer (or the block
-   tapped, under touch controls), hidden a moment after the pointer leaves both. */
-const editMark = el("button", { class: "edit-mark", text: "edit", title: "Edit this block in place", hidden: true });
-document.body.append(editMark);
-let markedBlock = null; // { section, span } of the block the mark stands beside
-let markTimer = null;
+// The blocks that open, in page order: across the sections of the Model tab.
+const editableBlocks = () => [...document.querySelectorAll("#model .sec > .body [data-span]")]
+  .filter((n) => editableSection(n.closest(".sec").dataset.id));
+// The index of the open Markdown block in editableBlocks(), or -1.
+const openBlockIndex = (list = editableBlocks()) =>
+  blockEdit && blockEdit.kind === "md" ? list.findIndex((n) => blockEdit.box.parentElement === n) : -1;
 
 // The block of a Markdown section that opens under `target`, or null.
 function blockAt(target) {
   const node = target && target.closest ? target.closest(".sec > .body [data-span]") : null;
-  if (!node || editLocked() || node.closest(".block-editor") || node.querySelector(".block-editor")) return null;
+  if (!node || editLocked() || node.closest(".block-editor") || node.querySelector(":scope > .block-editor")) return null;
   return editableSection(node.closest(".sec").dataset.id) ? node : null;
 }
 
+/* The « edit » mark, under touch controls only: one button beside the block tapped. */
+const editMark = el("button", { class: "edit-mark", text: "edit", title: "Edit this block in place", hidden: true });
+document.body.append(editMark);
+let markedBlock = null; // { section, span } of the block the mark stands beside
+
 function showEditMark(node) {
-  clearTimeout(markTimer);
   markedBlock = { section: node.closest(".sec").dataset.id, span: node.dataset.span };
   editMark.hidden = false;
   const r = node.getBoundingClientRect(), view = node.closest(".view").getBoundingClientRect();
@@ -1833,29 +1851,60 @@ function showEditMark(node) {
   editMark.style.left = `${Math.max(view.left + 2, r.left - editMark.offsetWidth - 10)}px`;
 }
 
-function hideEditMark(later = false) {
-  clearTimeout(markTimer);
-  if (later) { markTimer = setTimeout(hideEditMark, 400); return; }
+function hideEditMark() {
   editMark.hidden = true;
   markedBlock = null;
 }
 
-$("#model").addEventListener("mousemove", (e) => {
-  if (isTouch()) return;
-  const node = blockAt(e.target);
-  if (node) showEditMark(node);
-  else if (!editMark.hidden) hideEditMark(true);
-});
-$("#model").addEventListener("mouseleave", () => { if (!editMark.hidden) hideEditMark(true); });
 $("#model").addEventListener("scroll", () => hideEditMark(), { passive: true });
-editMark.addEventListener("mouseenter", () => clearTimeout(markTimer));
-editMark.addEventListener("mouseleave", () => hideEditMark(true));
 editMark.addEventListener("mousedown", (e) => e.preventDefault()); // keeps the selection and the focus
 editMark.addEventListener("click", () => {
   const m = markedBlock;
   hideEditMark();
   if (m) openMdBlock(m.section, m.span);
 });
+
+/* A click opens the block under it, with the caret at the click: a press and release
+   within a few pixels, selecting nothing, outside a link and a side thread's passage
+   (which opens the thread: see "selection -> composer"). */
+let pressAt = null; // where the mouse button last went down
+document.addEventListener("mousedown", (e) => { pressAt = { x: e.clientX, y: e.clientY }; }, true);
+function clickOpensBlock(e) {
+  if (isTouch() || e.button !== 0 || !pressAt || Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 4) return false;
+  if (!e.target.isConnected || e.target.closest("a, button, input, textarea")) return false;
+  const node = blockAt(e.target);
+  if (!node) {
+    // A click beside the text closes the open block, saving it.
+    if (blockEdit && blockEdit.kind === "md" && e.target.closest("#model")) closeOpenBlock(blockEdit);
+    return false;
+  }
+  openBlockAt(editableBlocks().indexOf(node), { x: e.clientX, y: e.clientY });
+  return true;
+}
+
+/* Saves the open block before another opens: false when it stays open (its save was
+   refused, or you keep the HTML block's words). */
+async function settleOpenBlock() {
+  const e = blockEdit;
+  if (!e) return true;
+  if (e.kind === "html") return dropOpenBlock();
+  const ok = await saveMdBlock(e, { close: true });
+  if (!ok && blockEdit === e) toast("This block's words are not saved: see the notice under it");
+  return ok;
+}
+
+/* Opens the block at `index` of editableBlocks() (counted before the open block saves),
+   the caret placed by `caret` (see placeCaret). */
+async function openBlockAt(index, caret) {
+  const before = editableBlocks();
+  const from = openBlockIndex(before);
+  if (index < 0 || index >= before.length || index === from) return;
+  if (!(await settleOpenBlock())) return;
+  // The save may split or delete the block it closes: the blocks after it moved.
+  const after = editableBlocks();
+  const node = after[from >= 0 && index > from ? index + after.length - before.length : index];
+  if (node) await openMdBlock(node.closest(".sec").dataset.id, node.dataset.span, caret);
+}
 
 /* Closes the open block before another opens: false when you keep it. */
 function dropOpenBlock() {
@@ -1872,7 +1921,23 @@ function dropOpenBlock() {
   return true;
 }
 
-async function openMdBlock(id, span) {
+/* Puts the caret of a block just opened: `{at}` a position in its text, `"end"`, `{x, y}`
+   the point clicked, `{x, edge}` a column on its first (edge "top") or last line. */
+function placeCaret(view, caret) {
+  const len = view.state.doc.length;
+  let pos = 0;
+  if (caret === "end") pos = len;
+  else if (caret && typeof caret.at === "number") pos = Math.min(caret.at, len);
+  else if (caret && typeof caret.x === "number") {
+    const r = view.contentDOM.getBoundingClientRect();
+    const y = caret.edge === "top" ? r.top + 2 : caret.edge === "bottom" ? r.bottom - 2 : caret.y;
+    const p = view.posAtCoords({ x: caret.x, y }, false);
+    pos = p === null ? (caret.edge === "bottom" ? len : 0) : p;
+  }
+  view.dispatch({ selection: { anchor: pos } });
+}
+
+async function openMdBlock(id, span, caret = "end") {
   if (blockEdit && blockEdit.kind === "md" && blockEdit.section === id && blockEdit.span === span) {
     if (blockEdit.view) blockEdit.view.focus();
     return;
@@ -1884,14 +1949,13 @@ async function openMdBlock(id, span) {
   if (editLocked()) { toast("A batch is processing: no block opens until it is done"); return; }
   if (!dropOpenBlock()) return;
   const oneLine = /^(H[1-6]|TH|TD)$/.test(node.tagName);
-  const host = el("div", { class: "be-host" }, el("p", { class: "dim be-loading", text: "loading the editor…" }));
+  // Until CodeMirror loads, the block shows its text as it was.
+  const host = el("div", { class: "be-host" }, ...[...node.childNodes]
+    .filter((c) => !(c.nodeType === 1 && /^(UL|OL)$/.test(c.tagName))).map((c) => c.cloneNode(true)));
   const note = el("p", { class: "doc-edit-note", hidden: true });
-  const save = el("button", { class: "btn primary", text: "save", title: "Write the block into the section's file (⌘↵)",
-                              onclick: () => saveMdBlock() });
-  const cancel = el("button", { class: "btn", text: "cancel", title: "Drop your edit (Esc)", onclick: () => cancelMdBlock() });
-  const box = el("div", { class: `block-editor${oneLine ? " one-line" : ""}` }, host, note,
-                 el("div", { class: "doc-edit-actions" }, save, cancel));
-  const edit = { kind: "md", section: id, span, base: sec.md, text, oneLine, box, host, note, save, view: null, error: "", saving: false };
+  const box = el("div", { class: `block-editor${oneLine ? " one-line" : ""}` }, host, note);
+  const edit = { kind: "md", section: id, span, base: sec.md, text, oneLine, box, host, note, view: null, error: "",
+                 timer: 0, queue: Promise.resolve(true) };
   blockEdit = edit;
   hideEditMark();
   placeBlockEditor();
@@ -1904,8 +1968,45 @@ async function openMdBlock(id, span) {
   }
   if (blockEdit !== edit) return;
   host.replaceChildren();
-  edit.view = liveEditor(lib, host, text, { oneLine, save: () => saveMdBlock(), cancel: () => cancelMdBlock() });
+  edit.view = liveEditor(lib, host, text, { oneLine, keys: blockKeys(edit), changed: () => autosave(edit) });
   edit.view.focus();
+  placeCaret(edit.view, caret);
+}
+
+/* The keys that move the caret out of a block, split it, join it and close it. */
+function blockKeys(e) {
+  const caretAt = (v) => (v.state.selection.main.empty ? v.state.selection.main.head : -1);
+  // Whether the caret is on the block's first (up) or last line, as wrapped on screen.
+  const onEdgeLine = (v, up) => {
+    const h = caretAt(v);
+    if (h < 0) return false;
+    const c = v.coordsAtPos(h), ref = v.coordsAtPos(up ? 0 : v.state.doc.length);
+    return !!c && !!ref && Math.abs(c.top - ref.top) < 2;
+  };
+  const column = (v) => { const c = v.coordsAtPos(caretAt(v)); return c ? c.left : 0; };
+  const move = (step, caret) => { openBlockAt(openBlockIndex() + step, caret); return true; };
+  return [
+    { key: "ArrowUp", run: (v) => onEdgeLine(v, true) && move(-1, { x: column(v), edge: "bottom" }) },
+    { key: "ArrowDown", run: (v) => onEdgeLine(v, false) && move(1, { x: column(v), edge: "top" }) },
+    { key: "ArrowLeft", run: (v) => caretAt(v) === 0 && move(-1, "end") },
+    { key: "ArrowRight", run: (v) => caretAt(v) === v.state.doc.length && move(1, { at: 0 }) },
+    { key: "Backspace", run: (v) => caretAt(v) === 0 && mergeUp(e) },
+    { key: "Enter", run: (v) => {
+      if (e.oneLine) return move(1, { at: 0 });
+      v.dispatch(v.state.replaceSelection("\n\n"), { scrollIntoView: true });
+      // A new paragraph with words after the caret is its own block at once.
+      if (v.state.doc.sliceString(v.state.selection.main.head).trim()) saveMdBlock(e);
+      return true;
+    } },
+    { key: "Escape", run: () => { closeOpenBlock(e); return true; } },
+    { key: "Mod-Enter", run: () => { closeOpenBlock(e); return true; } },
+  ];
+}
+
+// The text of the open block changed: it saves once you stop typing.
+function autosave(e) {
+  clearTimeout(e.timer);
+  e.timer = setTimeout(() => saveMdBlock(e), AUTOSAVE_DELAY);
 }
 
 /* Puts the open Markdown block's editor in place of the block's own content, after each
@@ -1929,15 +2030,17 @@ function placeBlockEditor(wasFocused) {
   } else body.prepend(e.box);
   updateBlockNotice();
   if (focused) e.view.focus();
+  // Words a batch kept from saving save once it is done.
+  if (e.view && !editLocked() && blockDirty() && e.error.startsWith("Refused: batch")) { e.error = ""; autosave(e); }
 }
 
 // The notice under the open editor: the last refusal, else what will refuse a save.
 function blockNotice(e) {
   if (e.error) return e.error;
   if ((state.sections[e.section] || {}).md !== e.base) {
-    return "The section changed since you opened this block: saving is refused. Copy your words, cancel, and open the block again.";
+    return "The section changed since you opened this block: saving is refused. Copy your words, press Esc, and open the block again.";
   }
-  if (editLocked()) return "A batch is processing: saving is refused until the batch indicator reads « done ». Your words stay here.";
+  if (editLocked()) return "A batch is processing: saving waits until the batch indicator reads « done ». Your words stay here.";
   return "";
 }
 function updateBlockNotice() {
@@ -1951,18 +2054,20 @@ function updateBlockNotice() {
 function closeMdBlock() {
   const e = blockEdit;
   if (!e || e.kind !== "md") return;
+  clearTimeout(e.timer);
   blockEdit = null;
   if (e.view) e.view.destroy();
   renderSections();
 }
 
-function cancelMdBlock() {
-  if (!blockEdit || blockEdit.kind !== "md") return;
-  if (blockDirty() && !confirm("Drop your edit?")) return;
-  closeMdBlock();
+/* Esc and ⌘↵: the block saves and closes; when its save is refused, you may drop it. */
+async function closeOpenBlock(e) {
+  if (blockEdit !== e) return;
+  if (await saveMdBlock(e, { close: true })) return;
+  if (blockEdit === e && confirm("This block's words are not saved. Drop them?")) closeMdBlock();
 }
 
-/* POST /api/s/<slug>/edit: {ok, status, detail (the server's sentence)}. */
+/* POST /api/s/<slug>/edit: {ok, status, detail (the server's sentence), md, spans}. */
 async function postEdit(body) {
   try {
     const r = await fetch(`/api/s/${SLUG}/edit`, { method: "POST", headers: { "content-type": "application/json" },
@@ -1970,7 +2075,8 @@ async function postEdit(body) {
     const data = await r.json().catch(() => ({}));
     const detail = typeof data.detail === "string" ? data.detail
       : data.detail ? JSON.stringify(data.detail) : `${r.status} ${r.statusText}`;
-    return { ok: r.ok, status: r.status, detail };
+    return { ok: r.ok, status: r.status, detail, md: data.md, spans: Array.isArray(data.spans) ? data.spans : null,
+             view: data.view || null };
   } catch (err) { return { ok: false, status: 0, detail: String((err && err.message) || err) }; }
 }
 
@@ -1978,32 +2084,107 @@ async function postEdit(body) {
 function editRefusal({ status, detail }) {
   const sentence = String(detail || "").replace(/\.$/, "");
   const why = sentence.charAt(0).toLowerCase() + sentence.slice(1);
-  if (status === 423) return `Refused: ${why}. A batch is processing: save again once the batch indicator reads « done ». Your words stay here.`;
-  if (status === 409) return `Refused: ${why}. Copy your words, close the block, and open it again on the new text.`;
+  if (status === 423) return `Refused: ${why}. Your words stay here, and save once the batch indicator reads « done ».`;
+  if (status === 409) return `Refused: ${why}. Copy your words, press Esc, and open the block again on the new text.`;
   return `Could not save: ${why}.`;
 }
 
-async function saveMdBlock() {
-  const e = blockEdit;
-  if (!e || e.kind !== "md" || !e.view || e.saving) return;
+/* Saves the open block, one save at a time: true once its words are in the file. With
+   `close` the block closes after; an emptied block saves only then, which deletes it. */
+function saveMdBlock(e, opts = {}) {
+  const run = e.queue.then(() => writeMdBlock(e, opts));
+  e.queue = run.catch(() => false);
+  return run;
+}
+
+async function writeMdBlock(e, { close = false } = {}) {
+  clearTimeout(e.timer);
+  if (blockEdit !== e || !e.view) return blockEdit !== e;
   const text = e.view.state.doc.toString();
-  if (text === e.text) { closeMdBlock(); return; } // no word changed: nothing is written
-  e.saving = true;
-  e.save.disabled = true;
+  if (text === e.text || (!text.trim() && !close)) {
+    if (close) closeMdBlock();
+    return true;
+  }
   const r = await postEdit({ section: e.section, base: e.base, span: e.span, text });
-  e.saving = false;
-  e.save.disabled = false;
-  if (blockEdit !== e) return;
+  if (blockEdit !== e) return r.ok;
   if (!r.ok) {
     e.error = editRefusal(r);
     updateBlockNotice();
-    return;
+    return false;
   }
-  // The editor keeps showing your words until the section comes back rendered with them.
+  e.error = "";
+  const spans = r.spans || [];
+  if (close || spans.length === 0) {
+    blockEdit = null;
+    if (!text.trim()) toast("Block deleted");
+    patchSection(e.section, r);
+    e.view.destroy();
+    return true;
+  }
+  if (spans.length === 1) { // the block stays open on the file it wrote
+    e.base = r.md;
+    e.span = spans[0];
+    e.text = text;
+    patchSection(e.section, r);
+    return true;
+  }
+  // The text split the block: it opens again on the block that holds the caret.
+  const { index, offset } = caretPart(text, e.view.state.selection.main.head);
   blockEdit = null;
-  toast(text.trim() ? "Block saved" : "Block deleted");
-  await load();
+  patchSection(e.section, r);
   e.view.destroy();
+  await openMdBlock(e.section, spans[Math.min(index, spans.length - 1)], { at: offset });
+  return true;
+}
+
+/* A save's answer carries its section as the state gives it: the page renders it at once,
+   so the block opened next reads the file just written, and reads the rest of the state
+   (the batch box's pending edits) after. */
+function patchSection(id, r) {
+  if (r.view && state && state.sections[id]) {
+    state.sections[id] = r.view;
+    patchedAt = Date.now();
+    renderSections();
+  }
+  load();
+}
+
+/* Which paragraph of a block's text, split at its blank lines, holds position `head`,
+   and where in it. */
+function caretPart(text, head) {
+  const seps = [...text.slice(0, head).matchAll(/\n[ \t]*\n\s*/g)];
+  if (!seps.length) return { index: 0, offset: head };
+  const last = seps[seps.length - 1];
+  return { index: seps.length, offset: head - (last.index + last[0].length) };
+}
+
+/* Backspace at the start of a block: the block joins the block before it in its section,
+   the caret where they meet. False (Backspace does nothing) at the first block of a
+   section and beside a table cell. */
+function mergeUp(e) {
+  const list = editableBlocks();
+  const i = openBlockIndex(list);
+  const prev = i > 0 ? list[i - 1] : null;
+  if (!prev || prev.closest(".sec").dataset.id !== e.section || e.oneLine && !/^H[1-6]$/.test(e.box.parentElement.tagName)
+      || /^(TH|TD)$/.test(prev.tagName)) return false;
+  (async () => {
+    await e.queue;
+    if (blockEdit !== e) return;
+    clearTimeout(e.timer);
+    const at = (state.sections[e.section].blocks[prev.dataset.span] || "").length;
+    const r = await postEdit({ section: e.section, base: e.base, span: e.span, text: e.view.state.doc.toString(), merge: true });
+    if (blockEdit !== e) return;
+    if (!r.ok || !r.spans || !r.spans.length) {
+      e.error = editRefusal(r);
+      updateBlockNotice();
+      return;
+    }
+    blockEdit = null;
+    patchSection(e.section, r);
+    e.view.destroy();
+    await openMdBlock(e.section, r.spans[0], { at });
+  })();
+  return true;
 }
 
 /* The edit lock message: whether the blocks of the frame's section open. */
@@ -3330,6 +3511,7 @@ document.addEventListener("mouseup", (e) => {
     if (!s) {
       const t = threadAt(e.clientX, e.clientY);
       if (t) openPopover(t.id);
+      else clickOpensBlock(e); // see "inline edit"
     }
   }, 0);
 });

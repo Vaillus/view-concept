@@ -846,6 +846,9 @@ def test_an_inline_edit_is_saved_and_listed_pending(client, session):
     body = {"section": "s1", "base": base, "span": "L0-1", "text": "L'attention, **masquée**."}
     r = client.post("/api/s/kv-cache/edit", json=body)
     assert r.status_code == 200 and r.json()["edit"]["id"] == "ie1"
+    # The block stays open on the file the save wrote, by its new span.
+    assert r.json()["md"] == (session.sections_dir / "s1.md").read_text()
+    assert r.json()["spans"] == ["L0-1"]
     state = client.get("/api/s/kv-cache").json()
     assert state["edits"] == [{"id": "ie1", "section": "s1", "after": "L'attention, **masquée**."}]
     assert state["sections"]["s1"]["updated"] is False  # no green on the user's words
