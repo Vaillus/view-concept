@@ -3180,8 +3180,9 @@ function scrollToSection(id) {
 }
 
 /* ---------------- the section index ----------------
-   The explanation tab's table of contents, shown while the pointer rests on the view's
-   left margin (the space left of the sections) and slid in from the view's left edge:
+   The explanation tab's table of contents, shown while the pointer rests near the
+   « index » hint at the view's left edge (the zone, INDEX_ZONE_WIDTH wide and 120px tall
+   in app.css, narrower when the margin is) and slid in from the view's left edge:
    one line per section (number, title), the section being read in the accent colour with
    the sub-headings of its body under it, an unwritten section dimmed, an updated one with
    a dot. A click scrolls to the section or the sub-heading. « pin » keeps it open,
@@ -3191,6 +3192,7 @@ function scrollToSection(id) {
    where a pointer hovers, out of the narrow layout. */
 const INDEX_PINNED_KEY = "view-concept:index-pinned"; // per browser, for every session
 const INDEX_MIN_MARGIN = 220; // px
+const INDEX_ZONE_WIDTH = 40; // px: the zone around the « index » hint
 const INDEX_OPEN_DELAY = 150, INDEX_CLOSE_DELAY = 200; // ms: the pointer crossing the margin opens nothing
 const sectionIndex = { open: false, pinned: !!loadJSON(INDEX_PINNED_KEY, false), timer: 0, frame: 0 };
 const indexLayer = $("#index-layer"), indexZone = $(".index-zone"), indexPanel = $("#section-index");
@@ -3211,7 +3213,7 @@ function renderIndex() {
   const left = 8; // against the view's left edge
   const width = over ? 300 : Math.min(margin - left - 8, 340);
   const shown = sectionIndex.open || sectionIndex.pinned;
-  indexZone.style.width = `${Math.max(margin, 18)}px`;
+  indexZone.style.width = `${Math.min(INDEX_ZONE_WIDTH, Math.max(margin, 18))}px`;
   indexLayer.classList.toggle("shown", shown);
   indexPanel.classList.toggle("open", shown);
   indexPanel.style.cssText = `left:${left}px;width:${width}px;--off:${left + width + 12}px`;

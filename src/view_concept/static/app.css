@@ -643,12 +643,12 @@ body.sb-collapsed .sidebar { display: none; }
 .home { display: flex; align-items: center; justify-content: center; }
 
 /* ---- the section index (app.js, "the section index") ----
-   A layer on the explanation view's box: the zone, the view's left margin, shows the
-   index on hover; the clip hides the index while it slides in from the view's left edge
+   A layer on the explanation view's box: the zone, a box around the « index » hint at
+   the view's left edge, shows the index on hover; the clip hides the index while it slides in from the view's left edge
    (--off, set by app.js: its distance from that edge plus its width). */
 .index-layer { position: fixed; z-index: 6; pointer-events: none; }
 .index-layer[hidden] { display: none; }
-.index-zone { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: auto; }
+.index-zone { position: absolute; left: 0; top: 50%; height: 120px; transform: translateY(-50%); pointer-events: auto; }
 .index-hint { position: absolute; top: 50%; left: 8px; color: var(--dim); font-size: 11px; letter-spacing: .1em; text-transform: uppercase;
               writing-mode: vertical-rl; transform: rotate(180deg) translateY(50%); transition: opacity .2s; }
 .index-layer.shown .index-hint { opacity: 0; }
