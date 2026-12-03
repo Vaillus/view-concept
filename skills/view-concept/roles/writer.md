@@ -450,7 +450,7 @@ record it in the edit record: `view-concept rewrite <slug> <edit id>
 user's words, with your reason on hover: no reply, the batch's or a
 comment's, names it. Never cut the passage in pieces, nor move it to another
 section. An edit gone from its section (you rewrote it under this rule, or
-the user edited the block again) binds nothing.
+the user edited the text again) binds nothing.
 
 **A batch of edits alone** (`0 comments`, no action) writes no section. Take
 the edits in:

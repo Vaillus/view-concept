@@ -692,7 +692,7 @@ on stdin (`--text "<text>"` for a single line). The page shows the rewrite
 on the user's words, with your reason on hover: no reply, the batch's or a
 comment's, names it. Never cut the passage in pieces, nor move it to another
 section. An edit gone from its section (you rewrote it under this rule, or
-the user edited the block again) binds nothing.
+the user edited the text again) binds nothing.
 
 **A batch of edits alone** (`0 comments`, no action) writes no section and
 passes no checkpoint. Take the edits in:

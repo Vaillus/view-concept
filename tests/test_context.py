@@ -358,11 +358,11 @@ def test_the_writer_gets_the_edit_record_marked_by_whether_it_is_still_in(sessio
     assert "## Inline edits (the user's words: the keep rule)\n(none)" in build(session, "writer")
     session.read_seen(session.read_sections())
     base = (session.sections_dir / "s1.md").read_text()
-    session.save_inline_edit("s1", base, span="L0-1", text="L'attention,\nmasquée.")
+    session.save_stretch_edit("s1", base, "L0-1", "L'attention,\nmasquée.")
     b = session.add_batch([])
     session.record_batch_done(b["id"])
     base = (session.sections_dir / "s2.md").read_text()
-    session.save_inline_edit("s2", base, span="L0-1", text="Le cache des clés.")
+    session.save_stretch_edit("s2", base, "L0-1", "Le cache des clés.")
     (session.sections_dir / "s2.md").write_text("Le cache, réécrit.")  # the writer rewrote it
     text = build(session, "writer")
     assert (
@@ -378,7 +378,7 @@ def test_the_writer_gets_the_edit_record_marked_by_whether_it_is_still_in(sessio
 
 def test_the_writer_gets_each_rewrite_of_an_edit_with_its_reason(session):
     session.read_seen(session.read_sections())
-    session.save_inline_edit("s1", "L'attention.", span="L0-1", text="L'attention, masquée.")
+    session.save_stretch_edit("s1", "L'attention.", "L0-1", "L'attention, masquée.")
     session.record_batch_done(session.add_batch([])["id"])
     (session.sections_dir / "s1.md").write_text("L'attention,\nmasquée et causale.")
     session.record_rewrite("ie1", "L'attention,\nmasquée et causale.", "the mask is causal now")

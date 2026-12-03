@@ -577,7 +577,7 @@ def test_rewrite_records_the_writer_s_rewrite_of_an_inline_edit(tmp_path):
     s.sections_dir.mkdir(parents=True, exist_ok=True)
     s.plan_path.write_text(json.dumps({"outline": [{"id": "s1", "title": "Gate"}], "lexicon": []}))
     (s.sections_dir / "s1.md").write_text("A gate removes segments.\n")
-    assert s.save_inline_edit("s1", "A gate removes segments.\n", span="L0-1", text="Mine.")
+    assert s.save_stretch_edit("s1", "A gate removes segments.\n", "L0-1", "Mine.")
     (s.sections_dir / "s1.md").write_text("Mine, on frames.\nOn 20 ms\nframes.\n")
     r = view_concept(tmp_path, "rewrite", "gate", "ie1", "--reason", "frames", "--text", "Mine,")
     assert r.returncode == 0, r.stderr

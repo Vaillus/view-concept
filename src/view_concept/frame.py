@@ -33,26 +33,26 @@ Markdown section. The
 published page and the vault note add the same head. Kept apart from the server so
 publishing and exporting do not import FastAPI.
 
-An inline edit opens one block of an explanation section: a paragraph, a list item, a
-heading or a table cell. The page cannot find an HTML section's block by its lines, so
-the server writes a block mark on each one as it serves the file to the frame
-(`mark_blocks`: `data-block="<n>"`, counted in document order outside scripts, styles and
-templates), never in the file; a block a script draws has none and does not open. The
-text an edit changes is the block's runs of text, the text nodes between its tags (a
-nested block's left out), and the save finds block n again in the file with the same
-parser (`block_runs`, `replace_runs`), so the tags stay as they are. Two changes
-reach past the runs: a line break typed in a paragraph or a list item splits it in two
-(`replace_runs`' splits), and a block emptied of its text is deleted (`delete_block`).
-The same marks name the blocks that hold the writer's rewrite of an inline edit
-(`marks_over`), which the page sends the frame with the changes, for the rewrite
-highlight.
+An inline edit opens one stretch of an explanation section: the text between two
+figures, edited at once. A stretch is a run of prose elements standing side by side
+(paragraphs, lists, headings, quotes), or the content of a box of the component kit that
+holds text only (a callout, a panel, a side of a pair, a tab panel); a figure, a table, or
+an element holding an `id` or an empty element (what a script finds and fills) is in
+none (`stretches`). The page cannot find a stretch by its lines, so the server marks
+each one on the copy it serves the frame, never in the file (`mark_document`):
+`data-stretch="<n>"` on a box, a <div class="vc-stretch"> around a run. A save sends
+the stretch's HTML as the frame serialized it, and the server writes it over the
+stretch's range in the file (`replace_stretch`). The same copy carries a block mark on
+each paragraph, item, heading and cell (`mark_blocks`: `data-block="<n>"`, counted in
+document order outside scripts, styles and templates; a block a script draws has
+none), which names the blocks that hold the writer's rewrite of an inline edit
+(`marks_over`), sent to the frame with the changes for the rewrite highlight.
 """
 
 from __future__ import annotations
 
 import html
 import re
-from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -75,8 +75,11 @@ _TOKENS_BLOCK = re.compile(r"^:root \{.*?^\}", re.M | re.S)
 # section's own `p { margin: … }` would undo it; the width has no weight (:where()), so a
 # section may widen its prose.
 _PROSE_CSS = (
-    "body > :where(p, ul, ol, blockquote, h3, h4), :where(figcaption) "
+    "body > :where(p, ul, ol, blockquote, h3, h4), body > .vc-stretch > :where(p, ul, ol, "
+    "blockquote, h3, h4), :where(figcaption) "
     "{ max-width: 78ch; margin-left: auto !important; margin-right: auto !important; }\n"
+    # A stretch open for an inline edit: no focus ring, the text keeps its look.
+    "[data-vc-editing] { outline: none; }\n"
 )
 
 
@@ -323,148 +326,6 @@ def mark_blocks(document: str) -> str:
     return "".join(out) + document[last:]
 
 
-class BlockRuns:
-    """Block n found in a document: its runs of text, raw ranges and text (entities
-    decoded, as the frame reads them), and its content's raw range."""
-
-    def __init__(self, document: str, block: Block) -> None:
-        self.ranges = [(a, b) for a, b in block.runs]
-        self.texts = [html.unescape(document[a:b]) for a, b in self.ranges]
-        self.content = (block.open_end, block.content_end or len(document))
-
-
-def block_runs(document: str, n: int) -> BlockRuns | None:
-    """Block n of the document (counted as `mark_blocks` counts), or None when it has
-    fewer blocks. Its runs of text are its text nodes in order up to its first nested
-    block, the content of a script, a style or a template left out."""
-    found = _blocks(document)
-    if not 1 <= n <= len(found):
-        return None
-    return BlockRuns(document, found[n - 1])
-
-
-# The tags a split repeats: a paragraph becomes two, a list item two items.
-SPLIT_TAGS = frozenset({"p", "li"})
-_ID_ATTR = re.compile(r"""\s+id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
-
-
-def _escape(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;")
-
-
-def _found(document: str, n: int) -> Block:
-    found = _blocks(document)
-    if not 1 <= n <= len(found):
-        raise ValueError(f"there is no block {n}")
-    return found[n - 1]
-
-
-def _joint(document: str, block: Block) -> str:
-    """What a split writes between the two blocks it makes of `block`: its end tag, its
-    start tag but its `id`, and between them the start of the start tag's line when the
-    block starts its line."""
-    opening = _ID_ATTR.sub("", document[block.start : block.open_end])
-    line_start = document.rfind("\n", 0, block.start) + 1
-    lead = document[line_start : block.start]
-    between = "\n" + lead if not lead.strip() else ""
-    return f"</{block.tag}>{between}{opening}"
-
-
-def replace_content(document: str, n: int, parts: list[str]) -> tuple[str, str, str]:
-    """`document` with the content of block n replaced by `parts`, HTML as the frame
-    serialized the edited block: the save of an edit that changed the block's tags (a
-    paste over a styled word drops it). Two parts or more split the block, as
-    `replace_runs` does; each part holds visible text, and a block holding a nested one
-    is refused. Returns (the new document, the block's raw content before, the raw text
-    from there to the end of the last block it became)."""
-    block = _found(document, n)
-    if block.nested:
-        raise ValueError(f"block {n} holds a nested list: only its words can change")
-    if not parts or any(not visible_text(p).strip() for p in parts):
-        raise ValueError("each paragraph of the edit needs text")
-    if len(parts) > 1 and block.tag not in SPLIT_TAGS:
-        raise ValueError("a new paragraph starts only in a paragraph or an item")
-    a, b = block.open_end, block.content_end or len(document)
-    body = _joint(document, block).join(p if len(parts) == 1 else p.strip() for p in parts)
-    out = document[:a] + body + document[b:]
-    last = _found(out, n + len(parts) - 1)
-    return out, document[a:b], out[a : last.content_end or len(out)]
-
-
-def replace_runs(
-    document: str, n: int, after: list[str], splits: Sequence[tuple[int, int]] = ()
-) -> tuple[str, str, str]:
-    """`document` with the runs of text of block n replaced by `after` (one text per run):
-    a run whose text changed is written with `&` and `<` escaped, the others keep their
-    raw bytes. Each split (run i, offset k into after[i]) ends the block at character k of
-    run i and opens a new one of the same tag there, with the same start tag but its
-    `id`: a paragraph becomes two, a list item two items. A split goes only in a paragraph
-    or a list item, in a run that is a child of the block itself, and leaves text on both
-    sides. Returns (the new document, the block's raw content before, the raw text from
-    there to the end of the last block it became)."""
-    block = _found(document, n)
-    found = BlockRuns(document, block)
-    if len(after) != len(found.ranges):
-        raise ValueError(f"block {n} has not {len(after)} runs of text")
-    cuts: dict[int, list[int]] = {}
-    for i, k in sorted(splits):
-        if not 0 <= i < len(after) or not 0 <= k <= len(after[i]):
-            raise ValueError(f"no run of text of block {n} holds the split ({i}, {k})")
-        if block.tag not in SPLIT_TAGS or not block.top[i]:
-            raise ValueError("a new paragraph starts only in plain text of a paragraph or an item")
-        cuts.setdefault(i, []).append(k)
-    # Each part the splits leave holds text.
-    parts, part = [], ""
-    for i, text in enumerate(after):
-        last = 0
-        for k in cuts.get(i, []):
-            parts.append(part + text[last:k])
-            part, last = "", k
-        part += text[last:]
-    parts.append(part)
-    if any(not p.strip() for p in parts):
-        raise ValueError("a new paragraph needs text on both sides of the line break")
-    joint = _joint(document, block)
-    out = document
-    runs = list(enumerate(zip(found.ranges, found.texts, after, strict=True)))
-    for i, ((a, b), old, new) in reversed(runs):
-        if i in cuts:
-            # The spaces at a line break go: none ends a paragraph or opens the next.
-            bounds = [0, *cuts[i], len(new)]
-            pieces = [new[x:y] for x, y in zip(bounds, bounds[1:], strict=False)]
-            pieces = [p if j == 0 else p.lstrip() for j, p in enumerate(pieces)]
-            pieces = [p if j == len(pieces) - 1 else p.rstrip() for j, p in enumerate(pieces)]
-            out = out[:a] + joint.join(_escape(p) for p in pieces) + out[b:]
-        elif new != old:
-            out = out[:a] + _escape(new) + out[b:]
-    last_block = _found(out, n + len(splits))
-    c = block.open_end
-    return out, document[c : found.content[1]], out[c : last_block.content_end or len(out)]
-
-
-def delete_block(document: str, n: int) -> tuple[str, str, str]:
-    """`document` with block n deleted: a paragraph, a list item or a heading with its
-    tags, and the line it stood on when it stood alone there; a table cell keeps its tags
-    and loses its content, so the table keeps its columns. A block that holds a nested
-    one (an item with its sub-list) is not deleted. Returns (the new document, the raw
-    text deleted, "")."""
-    block = _found(document, n)
-    if block.nested:
-        raise ValueError(f"block {n} holds a nested list: empty that list first")
-    end = block.content_end or len(document)
-    if block.tag in ("td", "th"):
-        return document[: block.open_end] + document[end:], document[block.open_end : end], ""
-    close = re.compile(rf"</{block.tag}\s*>", re.I).match(document, end)
-    a, b = block.start, close.end() if close else end
-    line_start = document.rfind("\n", 0, a) + 1
-    line_end = document.find("\n", b)
-    line_end = len(document) if line_end < 0 else line_end
-    gone = document[a:b]
-    if not document[line_start:a].strip() and not document[b:line_end].strip():
-        a, b = line_start, min(line_end + 1, len(document))
-    return document[:a] + document[b:], gone, ""
-
-
 def marks_over(document: str, start: int, end: int) -> list[int]:
     """The block marks (counted as `mark_blocks` counts) of the blocks whose content
     overlaps characters start..end-1 of `document`: where a passage of the file shows in
@@ -474,3 +335,226 @@ def marks_over(document: str, start: int, end: int) -> list[int]:
         for n, b in enumerate(_blocks(document), 1)
         if b.open_end < end and start < (b.content_end or len(document))
     ]
+
+
+# ---- stretches ----
+# A stretch is the text an inline edit opens at once (see the module docstring): a run of
+# prose elements standing side by side, or the content of a box of text.
+PROSE_TAGS = frozenset({"p", "ul", "ol", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"})
+# The tags a stretch may hold: prose, the inline tags of running text, and <div> (the
+# .label of a box).
+TEXT_TAGS = PROSE_TAGS | frozenset(
+    {"li", "b", "strong", "i", "em", "code", "a", "sup", "sub", "br", "span", "small"}
+    | {"mark", "s", "del", "ins", "kbd", "abbr", "u", "q", "cite", "dfn", "var", "time", "div"}
+)
+# The boxes of the component kit (frame.css) that hold text: their content is a stretch.
+BOX_CLASSES = frozenset({"callout", "panel", "before", "after", "tab-panel", "defaults"})
+# Elements nothing inside of opens: a figure, a table, a form and what a script draws in.
+_NO_STRETCH = frozenset(
+    {"figure", "table", "svg", "canvas", "button", "select", "form", "nav", "details"}
+    | {"script", "style", "template", "noscript", "iframe", "math", "pre"}
+)
+
+
+class _Node:
+    """An element as the file holds it: where its start tag starts and ends, where its
+    end tag starts and ends (both at the point it closes when it has none)."""
+
+    def __init__(self, tag: str, attrs: dict[str, str], start: int, open_end: int) -> None:
+        self.tag = tag
+        self.attrs = attrs
+        self.start = start
+        self.name_end = start + 1 + len(tag)
+        self.open_end = open_end
+        self.close_start = open_end
+        self.end = open_end
+        self.explicit_end = False
+        self.children: list[_Node | str] = []  # elements, and text as "t" (blank) or "T"
+
+
+class _Tree(HTMLParser):
+    """The element tree of a document with each element's raw range, closing the
+    elements the browser closes without an end tag (a <p> before a block, a <li> before
+    the next one)."""
+
+    def __init__(self, document: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.document = document
+        self.starts = [0] + [i + 1 for i, ch in enumerate(document) if ch == "\n"]
+        self.root = _Node("#root", {}, 0, 0)
+        self.stack: list[_Node] = [self.root]
+
+    def here(self) -> int:
+        line, col = self.getpos()
+        return self.starts[line - 1] + col
+
+    def close_to(self, i: int, at: int) -> None:
+        while len(self.stack) > i:
+            node = self.stack.pop()
+            node.close_start = node.end = at
+
+    def find(self, tags: set[str], stops: frozenset[str]) -> int | None:
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag in tags:
+                return i
+            if self.stack[i].tag in stops:
+                return None
+        return None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        at = self.here()
+        if tag in _CLOSES_P and (i := self.find({"p"}, _STOPS["p"])) is not None:
+            self.close_to(i, at)
+        if tag == "li" and (i := self.find({"li"}, _STOPS["li"])) is not None:
+            self.close_to(i, at)
+        text = self.get_starttag_text() or ""
+        node = _Node(tag, {k: v or "" for k, v in attrs}, at, at + len(text))
+        self.stack[-1].children.append(node)
+        if tag not in _VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        at = self.here()
+        text = self.get_starttag_text() or ""
+        node = _Node(tag, {k: v or "" for k, v in attrs}, at, at + len(text))
+        self.stack[-1].children.append(node)
+
+    def handle_endtag(self, tag: str) -> None:
+        at = self.here()
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                self.close_to(i + 1, at)
+                node = self.stack.pop()
+                gt = self.document.find(">", at)
+                node.close_start, node.end = at, (gt + 1 if gt >= 0 else len(self.document))
+                node.explicit_end = True
+                return
+
+    def handle_data(self, data: str) -> None:
+        self.stack[-1].children.append("T" if data.strip() else "t")
+
+    def handle_comment(self, data: str) -> None:
+        self.stack[-1].children.append("T")  # a comment ends a run of prose
+
+    def close(self) -> None:
+        super().close()
+        self.close_to(1, len(self.document))
+
+
+def _has_text(node: _Node) -> bool:
+    return any(c == "T" or (isinstance(c, _Node) and _has_text(c)) for c in node.children)
+
+
+def _text_only(node: _Node) -> bool:
+    """Whether an element holds written text and nothing a script could draw in: text
+    tags only, no `id` (what a script finds an element by), no `on…` handler, and no
+    element left empty (what a script fills)."""
+    if node.tag not in TEXT_TAGS or "id" in node.attrs:
+        return False
+    if any(k.startswith("on") for k in node.attrs):
+        return False
+    if node.tag != "br" and not _has_text(node):
+        return False
+    return all(isinstance(c, str) or _text_only(c) for c in node.children)
+
+
+def _is_box(node: _Node) -> bool:
+    classes = set(node.attrs.get("class", "").split())
+    return (
+        bool(classes & BOX_CLASSES)
+        and node.explicit_end
+        and "id" not in node.attrs
+        and _has_text(node)
+        and all(isinstance(c, str) or _text_only(c) for c in node.children)
+    )
+
+
+class Stretch:
+    """Stretch n of a document: a run of prose elements (`box` None: the raw range of its
+    elements, which the frame's copy wraps in a <div>) or the content of a box of text
+    (`box` the box: the raw range between its tags)."""
+
+    def __init__(self, start: int, end: int, box: _Node | None = None) -> None:
+        self.start = start
+        self.end = end
+        self.box = box
+
+
+def stretches(document: str) -> list[Stretch]:
+    """The stretches of a document in document order: every box of the component kit
+    that holds text only, and every run of prose elements side by side holding text only
+    (nothing between them but blank text), outside figures, tables and the other
+    elements of _NO_STRETCH."""
+    tree = _Tree(document)
+    tree.feed(document)
+    tree.close()
+    found: list[Stretch] = []
+
+    def visit(node: _Node) -> None:
+        run: list[_Node] = []
+
+        def end_run() -> None:
+            if run:
+                found.append(Stretch(run[0].start, run[-1].end))
+                run.clear()
+
+        for c in node.children:
+            if c == "t":
+                continue
+            if isinstance(c, _Node) and c.tag in PROSE_TAGS and _text_only(c):
+                run.append(c)
+                continue
+            end_run()
+            if not isinstance(c, _Node) or c.tag in _NO_STRETCH:
+                continue
+            if _is_box(c):
+                found.append(Stretch(c.open_end, c.close_start, c))
+            else:
+                visit(c)
+        end_run()
+
+    visit(tree.root)
+    return found
+
+
+def mark_document(document: str) -> str:
+    """The document a section frame receives for an explanation section: its block marks
+    (`mark_blocks`, which name the blocks of a rewrite highlight) and its stretch marks:
+    `data-stretch="<n>"` on a box of text, and a <div class="vc-stretch"
+    data-stretch="<n>"> around a run of prose. The file never holds them."""
+    inserts: list[tuple[int, int, str]] = []
+    for n, block in enumerate(_blocks(document), 1):
+        inserts.append((block.name_end, 2, f' data-block="{n}"'))
+    for n, s in enumerate(stretches(document), 1):
+        if s.box is not None:
+            inserts.append((s.box.name_end, 2, f' data-stretch="{n}"'))
+        else:
+            inserts.append((s.start, 1, f'<div class="vc-stretch" data-stretch="{n}">'))
+            inserts.append((s.end, 0, "</div>"))
+    out, last = [], 0
+    for at, _, text in sorted(inserts, key=lambda i: (i[0], i[1])):
+        out += [document[last:at], text]
+        last = at
+    return "".join(out) + document[last:]
+
+
+def replace_stretch(document: str, n: int, new: str) -> tuple[str, str, str]:
+    """`document` with stretch n (counted as `stretches` counts) replaced by `new`, HTML
+    as the frame serialized the edited stretch. A blank `new` deletes it: a run with the
+    blank line it stood on, a box whole. Returns (the new document, the raw text before,
+    after)."""
+    found = stretches(document)
+    if not 1 <= n <= len(found):
+        raise ValueError(f"there is no stretch {n}")
+    s = found[n - 1]
+    a, b = s.start, s.end
+    if not visible_text(new).strip():
+        new = ""
+        if s.box is not None:
+            a, b = s.box.start, s.box.end
+        line_start = document.rfind("\n", 0, a) + 1
+        line_end = document.find("\n", b)
+        line_end = len(document) if line_end < 0 else line_end
+        if not document[line_start:a].strip() and not document[b:line_end].strip():
+            a, b = line_start, min(line_end + 1, len(document))
+    return document[:a] + new + document[b:], document[a:b], new

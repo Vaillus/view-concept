@@ -2,11 +2,14 @@
 so a section reads the same in both. Kept apart from the server so publishing does not
 import FastAPI.
 
-The page also renders its own copy of a Markdown section (`render_page`), with each block
-an inline edit can open marked by its source span: the exact part of the section's file
-the block was rendered from. A block is a paragraph, a list item, an ATX heading or a
-table cell. Its span is written on its element as `data-span`, an opaque string the page
-sends back when it saves the block:
+The page also renders its own copy of a Markdown section (`render_page`). Each stretch,
+the text an inline edit opens at once, is wrapped in a <div class="stretch"
+data-stretch="<span>">: a run of top-level blocks between two figures (a table, a code
+block or a diagram, a display formula, raw HTML), its span `L<s>-<e>` its lines s..e-1;
+a save writes the stretch's new Markdown over those lines (`replace_stretch`). Each
+block (a paragraph, a list item, an ATX heading or a table cell) carries its source span
+as `data-span`, which names the blocks of the writer's rewrite of an inline edit
+(`spans_over`):
 
 - `L<s>-<e>`: lines s..e-1 of the file (0-based, markdown-it's `map`), for a paragraph, a
   heading, a list item (the lines of its first paragraph only: a nested item is a block
@@ -15,12 +18,10 @@ sends back when it saves the block:
   trimmed content between its two pipes.
 
 The `<p>` of a paragraph carries it; in a tight list, where the paragraph has no `<p>`,
-the `<li>` does. The block's editable text leaves the Markdown markers of its lines out
-(the `>` of a quote, a list marker and its indent, a heading's `#`s, a cell's spaces; a
-cell's `\\|` reads `|`), and `replace_block` writes them back around the new text. A
-block whose lines markdown-it read otherwise than as written (a tab it expanded) gets no
-span and does not open. The published page keeps `md`, so its HTML carries no span, and
-the green highlight, which compares rendered words, is the same with or without them.
+the `<li>` does. A block whose lines markdown-it read otherwise than as written (a tab
+it expanded) gets no span. The published page keeps `md`, so its HTML carries no span
+nor wrapper, and the green highlight, which compares rendered words, is the same with
+or without them.
 """
 
 from __future__ import annotations
@@ -39,8 +40,6 @@ md = (
     .use(dollarmath_plugin, double_inline=True)
 )
 
-# A list marker in a line's prefix, which a continuation line writes as spaces.
-_LIST_MARKER = re.compile(r"[-*+]|\d{1,9}[.)]")
 # What a line's prefix may hold: indentation, the `>` of a quote, list markers.
 _PREFIX = re.compile(r"[ \t>*+\-\d.)]*")
 # The container prefix of a table row: the `>` of quotes and indentation.
@@ -49,8 +48,8 @@ _ROW_PREFIX = re.compile(r"(?:[ \t]*>)*[ \t]*")
 
 @dataclass
 class Block:
-    """A block of a Markdown section, found in its file: its span, its editable text, and
-    what saving needs to write the markers back."""
+    """A block of a Markdown section, found in its file: its span, its text with its
+    Markdown markers left out, and where its markers stand."""
 
     span: str
     text: str
@@ -181,77 +180,109 @@ def _annotate(text: str) -> tuple[list[Token], dict[str, Any], dict[str, Block]]
     return tokens, env, found
 
 
+# The top-level blocks that are figures, which cut a section into stretches.
+FIGURE_TOKENS = frozenset(
+    {"table_open", "fence", "code_block", "math_block", "math_block_label", "html_block"}
+)
+
+
+def _top_blocks(tokens: list[Token]) -> list[tuple[int, int, bool]]:
+    """The top-level blocks of a token stream: (first token, last token, is a figure)."""
+    out, i = [], 0
+    while i < len(tokens):
+        tok, j = tokens[i], i
+        if tok.nesting == 1:
+            depth = 1
+            while depth:
+                j += 1
+                depth += tokens[j].nesting
+        out.append((i, j, tok.type in FIGURE_TOKENS))
+        i = j + 1
+    return out
+
+
+def _stretch_groups(tokens: list[Token], lines: list[str]) -> list[tuple[int, int, int, int]]:
+    """The stretches of a token stream: (first token, last token, first line, end line)
+    of each run of top-level blocks that are no figure, the blank lines that end it (a
+    list's map holds the blank line after it) left out."""
+    groups: list[tuple[int, int, int, int]] = []
+    run: list[tuple[int, int]] = []
+
+    def close() -> None:
+        first, last = run[0][0], run[-1][1]
+        starts = [m for a, _ in run if (m := tokens[a].map)]
+        if starts:
+            a, b = starts[0][0], starts[-1][1]
+            while b > a and not lines[b - 1].strip():
+                b -= 1
+            groups.append((first, last, a, b))
+        run.clear()
+
+    for a, b, figure in _top_blocks(tokens):
+        if figure:
+            if run:
+                close()
+        else:
+            run.append((a, b))
+    if run:
+        close()
+    return groups
+
+
+def stretches(text: str) -> dict[str, str]:
+    """The stretches of a Markdown section by span (`L<s>-<e>`, lines s..e-1): each run of
+    top-level blocks between figures (a table, a code block or a diagram, a display
+    formula, raw HTML), as its raw Markdown."""
+    lines = text.split("\n")
+    groups = _stretch_groups(md.parse(text), lines)
+    return {f"L{s}-{e}": "\n".join(lines[s:e]) for _, _, s, e in groups}
+
+
 def render_page(text: str) -> tuple[str, dict[str, str]]:
-    """The page's copy of a Markdown section: its HTML with `data-span` on each block an
-    inline edit opens, and each block's editable text by span."""
-    tokens, env, found = _annotate(text)
-    html = md.renderer.render(tokens, md.options, env)
-    return html, {span: b.text for span, b in found.items()}
+    """The page's copy of a Markdown section: its HTML with `data-span` on each block (the
+    blocks a rewrite highlight names) and each stretch wrapped in a <div class="stretch"
+    data-stretch="<span>">, and each stretch's raw Markdown by span."""
+    tokens, env, _ = _annotate(text)
+    lines = text.split("\n")
+    texts: dict[str, str] = {}
+    out: list[Token] = []
+    at = 0
+    for first, last, s, e in _stretch_groups(tokens, lines):
+        span = f"L{s}-{e}"
+        texts[span] = "\n".join(lines[s:e])
+        opening, closing = Token("html_block", "", 0), Token("html_block", "", 0)
+        opening.content = f'<div class="stretch" data-stretch="{span}">\n'
+        closing.content = "</div>\n"
+        out += [*tokens[at:first], opening, *tokens[first : last + 1], closing]
+        at = last + 1
+    out += tokens[at:]
+    return md.renderer.render(out, md.options, env), texts
+
+
+def replace_stretch(text: str, span: str, new: str) -> tuple[str, str, str, str]:
+    """`text` with stretch `span` replaced by `new`, Markdown as the user left it; a blank
+    `new` deletes the stretch with one blank line beside it. Refused with KeyError when
+    `span` names no stretch of `text`. Returns (the new file, the raw text before, after,
+    the stretch's new span)."""
+    if span not in stretches(text):
+        raise KeyError(span)
+    s, e = (int(x) for x in span[1:].split("-"))
+    lines = text.split("\n")
+    before = "\n".join(lines[s:e])
+    body = new.strip("\n")
+    if not body.strip():
+        del lines[s:e]
+        if s < len(lines) and not lines[s].strip() and (s == 0 or not lines[s - 1].strip()):
+            del lines[s]
+        return "\n".join(lines), before, "", ""
+    new_lines = body.split("\n")
+    lines[s:e] = new_lines
+    return "\n".join(lines), before, body, f"L{s}-{s + len(new_lines)}"
 
 
 def blocks(text: str) -> dict[str, Block]:
     """The blocks of a Markdown section, by span."""
     return _annotate(text)[2]
-
-
-def _continuation(prefix: str) -> str:
-    """The prefix of a line added after a block's last line: the first line's, its list
-    markers written as spaces."""
-    return _LIST_MARKER.sub(lambda m: " " * len(m.group()), prefix)
-
-
-def _delete_lines(lines: list[str], block: Block) -> tuple[str, str, str]:
-    """`lines` without `block`'s lines, and one of the blank lines around them when they
-    stood between two. A list item whose next lines belong to it (a sub-list, a second
-    paragraph) is not deleted."""
-    first = block.prefixes[0] if block.prefixes else ""
-    if block.kind == "lines" and _continuation(first) != first:
-        width = len(first)
-        nxt = next((line for line in lines[block.end :] if line.strip()), None)
-        if nxt is not None and len(nxt) - len(nxt.lstrip(" ")) >= width:
-            raise ValueError("this list item holds a nested list or paragraph: empty it first")
-    before = "\n".join(lines[block.start : block.end])
-    del lines[block.start : block.end]
-    at = block.start
-    if at < len(lines) and not lines[at].strip() and (at == 0 or not lines[at - 1].strip()):
-        del lines[at]
-    return "\n".join(lines), before, ""
-
-
-def replace_block(text: str, block: Block, new: str) -> tuple[str, str, str]:
-    """`text` with `block`'s editable text replaced by `new`, its markers written back:
-    each new line takes the old line's prefix while there is one, then the first line's
-    with its list markers as spaces, an empty line that prefix with no trailing space; a
-    heading or a cell stays one line, and a `|` typed in a cell is written `\\|`. In a
-    list item a blank line starts a new item: the line after it takes the first line's
-    prefix, marker included, and the blank line goes. An empty `new` deletes a paragraph,
-    an item or a heading (`_delete_lines`); a cell stays, empty.
-    Returns (the new file, the block's raw text before, after)."""
-    lines = text.split("\n")
-    if block.kind == "cell":
-        cell = " ".join(new.split("\n")).replace("|", "\\|")
-        line = lines[block.start]
-        lines[block.start] = line[: block.a] + cell + line[block.b :]
-        return "\n".join(lines), line[block.a : block.b], cell
-    if not new.strip():
-        return _delete_lines(lines, block)
-    if block.kind == "heading":
-        new_lines = [block.prefixes[0] + " ".join(new.split("\n")) + block.suffix]
-    else:
-        first = block.prefixes[0]
-        item = _continuation(first) != first
-        new_lines, gap = [], False
-        for i, part in enumerate(new.strip("\n").split("\n")):
-            if item and not part.strip():
-                gap = True
-                continue
-            prefix = block.prefixes[i] if i < len(block.prefixes) else _continuation(first)
-            if gap:
-                prefix, gap = first, False
-            new_lines.append(prefix + part if part.strip() else prefix.rstrip())
-    before = "\n".join(lines[block.start : block.end])
-    lines[block.start : block.end] = new_lines
-    return "\n".join(lines), before, "\n".join(new_lines)
 
 
 def spans_over(text: str, start: int, end: int) -> list[str]:

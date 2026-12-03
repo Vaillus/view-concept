@@ -207,21 +207,21 @@ first baseline, recorded when the page first loads it, so a first write is never
 update.
 
 An inline edit is a change the user makes to the text of an explanation section in the
-page, saved straight into its file with no agent rewriting it (`save_inline_edit`): one
-block at a time, a paragraph, a list item, a heading or a table cell, found by its source
-span in a Markdown section (render.py) or by its block mark in an HTML section (frame.py).
-The save is refused while the last batch reads "processing" (InlineEditLocked: an agent
-may be rewriting any section) and when the file is no longer the text the block opened on
-(EditConflict); it moves the section's highlight baseline to the user's text, as a hand
-edit of a doc does. inline-edits.json, the edit record, lists every inline edit, oldest
-first: {id (ie1…), section, before, after (the text as the file holds it: a Markdown
-block's lines with their markers, an HTML block's content with its inline tags), at,
-batch ("" while pending, then the id of the batch that carried it), offset (where the
-block's text starts in the section's file, kept up to date by later saves of the
-section while the edit is pending)}. A pending inline edit (no batch yet) goes out with
-the next batch (`add_batch`); a new save of the same block (the one at its offset, not
-another holding the same text) before it changes its `after`, and one that takes it
-back to its `before` drops it. The record keeps every edit after its batch, and the
+page, saved straight into its file with no agent rewriting it (`save_stretch_edit`): one
+stretch at a time, the text between two figures, found by its span in a Markdown section
+(render.py) or by its number in an HTML section (frame.py). The save is refused while the
+last batch reads "processing" (InlineEditLocked: an agent may be rewriting any section)
+and when the file is no longer the text the stretch opened on (EditConflict); it moves
+the section's highlight baseline to the user's text, as a hand edit of a doc does.
+inline-edits.json, the edit record, lists every inline edit, oldest first: {id (ie1…),
+section, before, after (the text as the file holds it: a Markdown stretch's lines with
+their markers, an HTML stretch's elements with their tags), at, batch ("" while pending,
+then the id of the batch that carried it), offset (where the stretch's text starts in the
+section's file, kept up to date by later saves of the section while the edit is
+pending)}. A pending inline edit (no batch yet) goes out with the next batch
+(`add_batch`); a new save of the same stretch (the one at its offset, not another holding
+the same text) before it changes its `after`, and one that takes it back to its
+`before` drops it. The record keeps every edit after its batch, and the
 writer reads it on every run. When the writer rewrites an edit (the keep rule lets it
 only when the batch it works on makes the text wrong), it records the rewrite
 (`record_rewrite`, `view-concept rewrite`): the entry's `rewrites`, oldest first,
@@ -387,8 +387,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import frame
-from .render import blocks as markdown_blocks
-from .render import md, replace_block
+from .render import md
+from .render import replace_stretch as replace_md_stretch
 
 HOME = Path(os.environ.get("VIEW_CONCEPT_HOME", Path.home() / ".view-concept"))
 SESSIONS = HOME / "sessions"
@@ -566,7 +566,7 @@ class DocConflict(SessionError):
 
 
 class EditConflict(SessionError):
-    """An inline edit's section is no longer the text its block opened on."""
+    """An inline edit's section is no longer the text its stretch opened on."""
 
 
 class InlineEditLocked(SessionError):
@@ -1929,89 +1929,51 @@ class Session:
         """The pending inline edits: saved since the last batch, which carries none yet."""
         return [e for e in self.read_inline_edits() if not e.get("batch")]
 
-    def save_inline_edit(
-        self,
-        section: str,
-        base: str,
-        span: str = "",
-        text: str | None = None,
-        block: int = 0,
-        before: list[str] | None = None,
-        after: list[str] | None = None,
-        splits: list[tuple[int, int]] | None = None,
-        delete: bool = False,
-        content: list[str] | None = None,
+    def save_stretch_edit(
+        self, section: str, base: str, stretch: str, text: str, out: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        """Save an inline edit of one block of explanation section `section`, opened on
-        its file `base`: a Markdown block by its source span and new editable text
-        (`span`, `text`), an HTML block by its block mark and its runs of text at open and
-        at save (`block`, `before`, `after`). A line break the user typed in an HTML
-        paragraph or item is a split (`splits`, see frame.replace_runs), which makes it
-        two; `delete` (an HTML block the user emptied) deletes the block, as an empty
-        `text` deletes a Markdown one (render.replace_block). An HTML edit that changed the
-        block's tags comes as its whole `content` instead of `after` (frame.replace_content).
-        Refused with SessionError when the split, the deletion or the content does not fit
-        the block, with InlineEditLocked while the last batch reads "processing", with
-        EditConflict when the file is not `base` any more, the span or the mark names no
-        block, or the HTML block's runs in the file are not `before`. Only the block's
-        text changes: its markers, or its tags (but with `content`), are written back as
-        they were. The highlight baseline moves to the new text when it
-        was the old file, and the edit record gets the edit, merged with a pending edit
-        of the same block. Returns its entry, or None when nothing changed or the edit
-        went back to its before and was dropped."""
+        """Save an inline edit of one stretch of explanation section `section`, opened on
+        its file `base`: the text between two figures, which the page edits at once. In a
+        Markdown section `stretch` is the stretch's span (`L<s>-<e>`, render.stretches) and
+        `text` its new Markdown; in an HTML section `stretch` is its number (frame.stretches)
+        and `text` its new HTML, as the frame serialized it. A blank `text` deletes the
+        stretch. Refused with InlineEditLocked while the last batch reads "processing", with
+        EditConflict when the file is not `base` any more or `stretch` names no stretch of
+        it, with SessionError for a section that is no written explanation section. The
+        highlight baseline moves to the new text when it was the old file, and the edit
+        record gets the edit, merged with a pending edit of the same stretch. `out`, when
+        given, receives the file after the save (`md`) and, in a Markdown section, the
+        stretch's new span (`stretch`, "" once deleted). Returns the edit's entry, or None
+        when nothing changed or the edit went back to its before."""
         files = self.section_files()
         if section not in self.explanation_sections() or section not in files:
             raise SessionError(f"{section!r} is no written explanation section")
         html = files[section].suffix == ".html"
-        no_after = after is None and not delete and content is None
-        if html and (span or text is not None or before is None or no_after or block < 1):
-            raise SessionError(f"{section} is an HTML section: save a block by its mark")
-        if not html and (
-            not span or text is None or block or before or after or splits or delete or content
-        ):
-            raise SessionError(f"{section} is a Markdown section: save a block by its span")
-        if html and after is not None and len(after) != len(before or []):
-            raise SessionError("an inline edit changes the words of a block, not its tags")
         with _EDITS_LOCK:
             if (progress := self.batch_progress()) and progress["state"] == "processing":
                 raise InlineEditLocked(
                     f"batch {progress['id']} is processing: no inline edit until it is done"
                 )
-            now = files[section].read_text(encoding="utf-8")
-            if now != base:
-                raise EditConflict(f"{section} changed since the block was opened")
+            if files[section].read_text(encoding="utf-8") != base:
+                raise EditConflict(f"{section} changed since the text was opened")
             if html:
-                runs = frame.block_runs(base, block)
-                if runs is None:
-                    raise EditConflict(f"{section} has no block {block} any more")
-                if runs.texts != before:
-                    raise EditConflict(f"block {block} of {section} is not the text it opened on")
-                if after == before and not splits and not delete and content is None:
-                    return None
-                try:
-                    if delete:
-                        new, old_raw, new_raw = frame.delete_block(base, block)
-                    elif content is not None:
-                        new, old_raw, new_raw = frame.replace_content(base, block, content)
-                    else:
-                        new, old_raw, new_raw = frame.replace_runs(
-                            base, block, after or [], splits or []
-                        )
-                except ValueError as e:
-                    raise SessionError(str(e)) from e
-                offset = runs.content[0]
+                n = int(stretch) if stretch.isdigit() else 0
+                found = frame.stretches(base)
+                if not 1 <= n <= len(found):
+                    raise EditConflict(f"{section} has no stretch {stretch} any more")
+                offset = found[n - 1].start
+                new, old_raw, new_raw = frame.replace_stretch(base, n, text)
+                if out is not None:
+                    out.update(md=new)
             else:
-                found = markdown_blocks(base).get(span)
-                if found is None:
-                    raise EditConflict(f"{span} names no block of {section} any more")
-                if text == found.text:
-                    return None
                 try:
-                    new, old_raw, new_raw = replace_block(base, found, text or "")
-                except ValueError as e:
-                    raise SessionError(str(e)) from e
-                offset = sum(len(line) + 1 for line in base.split("\n")[: found.start])
-                offset += found.a if found.kind == "cell" else 0
+                    new, old_raw, new_raw, span = replace_md_stretch(base, stretch, text)
+                except KeyError as e:
+                    raise EditConflict(f"{stretch} names no stretch of {section} any more") from e
+                s = int(stretch[1:].split("-")[0])
+                offset = sum(len(line) + 1 for line in base.split("\n")[:s])
+                if out is not None:
+                    out.update(md=new, stretch=span)
             if new == base:
                 return None
             files[section].write_text(new, encoding="utf-8")
@@ -2024,11 +1986,11 @@ class Session:
     def _record_edit(
         self, section: str, before: str, after: str, offset: int, shift: int
     ) -> dict[str, Any] | None:
-        """Add an edit to the edit record, or change the pending edit of the same block,
-        dropped when back to its before. A pending edit keeps where its block's text
-        starts in the section's file (`offset`); the same block is the pending edit of the
-        section at this save's offset whose after is this edit's before, never another
-        block that holds the same text. The save moved the text after its block by
+        """Add an edit to the edit record, or change the pending edit of the same stretch,
+        dropped when back to its before. A pending edit keeps where its stretch's text
+        starts in the section's file (`offset`); the same stretch is the pending edit of
+        the section at this save's offset whose after is this edit's before, never another
+        stretch that holds the same text. The save moved the text after its stretch by
         `shift` characters: so do the offsets of the section's pending edits there."""
         edits = self.read_inline_edits()
         pending = next(

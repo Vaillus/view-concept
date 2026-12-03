@@ -19,8 +19,10 @@ def client(session, monkeypatch):
 def test_api(client):
     r = client.get("/api/s/kv-cache")
     assert r.status_code == 200
-    assert r.json()["sections"]["s1"]["html"] == '<p data-span="L0-1">L\'attention.</p>\n'
-    assert r.json()["sections"]["s1"]["blocks"] == {"L0-1": "L'attention."}
+    assert r.json()["sections"]["s1"]["html"] == (
+        '<div class="stretch" data-stretch="L0-1">\n<p data-span="L0-1">L\'attention.</p>\n</div>\n'
+    )
+    assert r.json()["sections"]["s1"]["stretches"] == {"L0-1": "L'attention."}
     r = client.post("/api/s/kv-cache/batch", json={"comments": [{"section": "s1", "text": "hi"}]})
     assert r.json()["id"] == "b1"
     assert client.get("/api/s/missing").status_code == 404
@@ -841,71 +843,58 @@ def test_the_base_mark_reads_a_moved_doc_at_its_old_path(client, doc_review):
 
 def test_an_inline_edit_is_saved_and_listed_pending(client, session):
     base = (session.sections_dir / "s1.md").read_text()
-    blocks = client.get("/api/s/kv-cache").json()["sections"]["s1"]["blocks"]
-    assert blocks == {"L0-1": "L'attention."}
-    body = {"section": "s1", "base": base, "span": "L0-1", "text": "L'attention, **masquée**."}
+    stretches = client.get("/api/s/kv-cache").json()["sections"]["s1"]["stretches"]
+    assert stretches == {"L0-1": "L'attention."}
+    body = {
+        "section": "s1",
+        "base": base,
+        "stretch": "L0-1",
+        "text": "L'attention,\n\n**masquée**.",
+    }
     r = client.post("/api/s/kv-cache/edit", json=body)
     assert r.status_code == 200 and r.json()["edit"]["id"] == "ie1"
+    # The stretch stays open on the file the save wrote, by its new span, and the page
+    # renders the section from the answer.
+    assert r.json()["md"] == (session.sections_dir / "s1.md").read_text()
+    assert r.json()["stretch"] == "L0-3"
+    assert r.json()["view"]["stretches"] == {"L0-3": "L'attention,\n\n**masquée**."}
     state = client.get("/api/s/kv-cache").json()
-    assert state["edits"] == [{"id": "ie1", "section": "s1", "after": "L'attention, **masquée**."}]
+    assert state["edits"] == [
+        {"id": "ie1", "section": "s1", "after": "L'attention,\n\n**masquée**."}
+    ]
     assert state["sections"]["s1"]["updated"] is False  # no green on the user's words
 
 
 def test_an_inline_edit_is_refused_with_a_status_the_page_tells_apart(client, session):
     base = (session.sections_dir / "s1.md").read_text()
     url = "/api/s/kv-cache/edit"
-    edit = {"section": "s1", "base": base, "span": "L0-1", "text": "Mine."}
+    edit = {"section": "s1", "base": base, "stretch": "L0-1", "text": "Mine."}
     assert client.post(url, json={**edit, "base": "other"}).status_code == 409
-    assert client.post(url, json={**edit, "span": "L5-6"}).status_code == 409
+    assert client.post(url, json={**edit, "stretch": "L5-6"}).status_code == 409
     assert client.post(url, json={**edit, "section": "s9"}).status_code == 400
-    html = {"section": "s1", "base": base, "block": 1, "before": ["x"], "after": ["y"]}
-    assert client.post(url, json=html).status_code == 400  # an HTML body on a Markdown section
     b = client.post("/api/s/kv-cache/batch", json={"comments": [{"section": "s1", "text": "x"}]})
     assert client.post(url, json=edit).status_code == 423
     session.record_batch_done(b.json()["id"])
     assert client.post(url, json=edit).status_code == 200
 
 
-def test_an_html_inline_edit_that_changes_the_number_of_runs_is_malformed(client, session):
-    doc = "<p>A <em>gate</em>.</p>"
+def test_an_html_stretch_is_saved_as_the_frame_wrote_it(client, session):
+    doc = "<p>One.</p>\n<p>Two.</p>\n<figure><canvas></canvas></figure>\n<p>Three.</p>\n"
     (session.sections_dir / "s1.md").unlink()
     (session.sections_dir / "s1.html").write_text(doc)
+    served = client.get("/s/kv-cache/sections/s1.html").text
+    assert '<div class="vc-stretch" data-stretch="1"><p data-block="1">One.</p>' in served
     url = "/api/s/kv-cache/edit"
-    body = {"section": "s1", "base": doc, "block": 1, "before": ["A ", "gate", "."]}
-    assert client.post(url, json={**body, "after": ["A gate."]}).status_code == 400
-    r = client.post(url, json={**body, "after": ["The ", "gate", " drops."]})
-    assert r.status_code == 200 and r.json()["edit"]["after"] == "The <em>gate</em> drops."
-
-
-def test_an_html_paragraph_splits_on_a_line_break_and_an_emptied_one_is_deleted(client, session):
-    doc = "<p>One. Two.</p>\n<p>Three.</p>\n"
-    (session.sections_dir / "s1.md").unlink()
-    (session.sections_dir / "s1.html").write_text(doc)
-    url = "/api/s/kv-cache/edit"
-    body = {"section": "s1", "base": doc, "block": 1, "before": ["One. Two."]}
-    split = {**body, "after": ["One. Two."], "splits": [[0, 4]]}
-    assert client.post(url, json=split).status_code == 200
+    body = {"section": "s1", "base": doc, "stretch": "1", "text": "<p>One and <b>two</b>.</p>"}
+    r = client.post(url, json=body)
+    assert r.status_code == 200 and r.json()["edit"]["after"] == "<p>One and <b>two</b>.</p>"
     doc = (session.sections_dir / "s1.html").read_text()
-    assert doc == "<p>One.</p>\n<p>Two.</p>\n<p>Three.</p>\n"
-    gone = {"section": "s1", "base": doc, "block": 2, "before": ["Two."], "delete": True}
-    r = client.post(url, json=gone)
-    assert r.status_code == 200 and r.json()["edit"]["after"] == ""
-    assert (session.sections_dir / "s1.html").read_text() == "<p>One.</p>\n<p>Three.</p>\n"
-    # A split with no text on one side is malformed.
-    doc = (session.sections_dir / "s1.html").read_text()
-    bad = {"section": "s1", "base": doc, "block": 1, "before": ["One."], "after": ["One."]}
-    assert client.post(url, json={**bad, "splits": [[0, 4]]}).status_code == 400
-
-
-def test_an_html_edit_that_changed_the_tags_saves_the_whole_content(client, session):
-    doc = "<p>Each <b>extension</b> is scored.</p>"
-    (session.sections_dir / "s1.md").unlink()
-    (session.sections_dir / "s1.html").write_text(doc)
-    before = ["Each ", "extension", " is scored."]
-    body = {"section": "s1", "base": doc, "block": 1, "before": before}
-    r = client.post("/api/s/kv-cache/edit", json={**body, "content": ["Pasted plain text."]})
-    assert r.status_code == 200 and r.json()["edit"]["after"] == "Pasted plain text."
-    assert (session.sections_dir / "s1.html").read_text() == "<p>Pasted plain text.</p>"
+    assert doc.startswith("<p>One and <b>two</b>.</p>\n<figure>")
+    assert r.json()["md"] == doc and r.json()["view"]["kind"] == "html"
+    # An emptied stretch is deleted.
+    r = client.post(url, json={**body, "base": doc, "stretch": "2", "text": ""})
+    assert r.status_code == 200
+    assert (session.sections_dir / "s1.html").read_text().endswith("</figure>\n")
 
 
 # ---- the rewrite highlight ----

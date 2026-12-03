@@ -223,10 +223,11 @@ inline edit ie1 · section 3 « <its title> » (the user's text: keep it word fo
 
 An `inline edit` line is a change the user made to a section's text in the
 page, saved straight into the section's file with no agent; a batch can hold
-inline edits alone (`0 comments`, no action). An edit may split a block in
-two (its after holds both) or delete it (its after is empty). The writer
-keeps the user's words, as its role file says, and a deleted block stays
-deleted.
+inline edits alone (`0 comments`, no action). An edit covers a stretch,
+the text between two figures, so its before and after may hold several
+paragraphs: the user may add, join or delete paragraphs in it, and an
+empty after deletes the stretch. The writer keeps the user's words, as its
+role file says, and deleted text stays deleted.
 
 A quote of the form `« plan · <section title> »` is a comment on that
 section's line in the Plan tab, not on its prose. On the scoping path, a
