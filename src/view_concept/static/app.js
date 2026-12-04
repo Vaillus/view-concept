@@ -211,6 +211,36 @@ const pinOf = (id) => {
 // read » (the server compares with seen.json).
 const isUpdated = (id) => !!(state.sections[id] || {}).updated;
 
+/* While a text is open for an inline edit, the page does not redraw the tabs for a
+   state in which only that section changed, and changed to the file its own save wrote
+   (its `md` is still the editor's base): the editor already shows those words, and a
+   redraw would move the editor out of the page and back, losing the caret in some
+   browsers and making the reading anchor scroll the page at every autosave. Any other
+   change (another section, the plan, an agent rewriting the open section) redraws as
+   before. `drawn` is what the last redraw drew: the state but its sections, and each
+   section, as JSON. A save also changes `activity` and `edits` (the batch box's pending
+   edits): the tabs do not draw them (renderStatus and renderReview do), so they are left out. */
+let drawn = null;
+const drawnOf = (st) => {
+  const { sections, activity: _activity, edits: _edits, ...rest } = st;
+  return { rest: JSON.stringify(rest), sections: new Map(Object.entries(sections).map(([k, v]) => [k, JSON.stringify(v)])) };
+};
+function editQuiet() {
+  const e = blockEdit;
+  if (!e || !drawn || !state) return false;
+  const sec = state.sections[e.section];
+  if (!sec || sec.md !== e.base) return false;
+  const now = drawnOf(state);
+  if (now.rest !== drawn.rest || now.sections.size !== drawn.sections.size) return false;
+  for (const [k, v] of now.sections) if (k !== e.section && drawn.sections.get(k) !== v) return false;
+  return true;
+}
+// Redraws the tabs, but while an inline edit only saved its own words (see editQuiet).
+function renderSectionsUnlessEditing() {
+  if (editQuiet()) updateBlockNotice();
+  else renderSections();
+}
+
 function render() {
   const { plan } = state;
   // A mark in the tab title while an agent question or a pin waits for you, and the progress of a writing
@@ -225,7 +255,7 @@ function render() {
   renderStatus();
   followSession();
   renderPlan();
-  renderSections();
+  renderSectionsUnlessEditing();
   renderIndex();
   renderReview();
   renderPopover(); // a sent batch changes what the open thread offers
@@ -929,6 +959,7 @@ for (const view of docViews()) {
 addEventListener("pagehide", savePosition);
 
 function renderSections() {
+  if (state) drawn = drawnOf(state);
   const model = $("#model");
   const sections = allSections();
   const shown = docViews().find((v) => v.classList.contains("active"));
@@ -2166,7 +2197,7 @@ function patchSection(id, r) {
   if (r.view && state && state.sections[id]) {
     state.sections[id] = r.view;
     patchedAt = Date.now();
-    renderSections();
+    renderSectionsUnlessEditing();
   }
   load();
 }
