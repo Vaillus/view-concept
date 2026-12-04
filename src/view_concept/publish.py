@@ -55,8 +55,10 @@ PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 IMG_SRC_RE = re.compile(r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
 # An image src that is already on the web, or inside the page: left as it is.
 WEB_SRC_RE = re.compile(r"^(https?:|data:|//)", re.I)
+# A GitHub remote: HTTPS, or SSH to github.com or to a host alias of ~/.ssh/config (a
+# deploy key's `git@github-explanations:owner/repo.git`), which is taken for GitHub.
 REMOTE_RE = re.compile(
-    r"^(?:git@github\.com:|ssh://git@github\.com/|https://(?:[^@/]+@)?github\.com/)"
+    r"^(?:git@[^:/]+:|ssh://git@[^/]+/|https://(?:[^@/]+@)?github\.com/)"
     r"(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$"
 )
 

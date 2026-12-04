@@ -191,6 +191,84 @@ document.querySelectorAll("iframe.frame").forEach((f) => {
 new MutationObserver(() => document.querySelectorAll("iframe.frame").forEach(postTheme))
   .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
+/* ---------------- the section index ----------------
+   The page's table of contents, as app.js's section index: shown while the pointer rests
+   near the « index » hint at the window's left edge and slid in from that edge. One line
+   per section (number, title), the section being read in the accent colour with the
+   sub-headings of its body under it (an HTML section's are inside its frame, out of
+   reach). A click scrolls to the section or the sub-heading. « pin » keeps it open,
+   remembered in this browser. It sits in the left margin, or over the text when the
+   margin is narrower than INDEX_MIN_MARGIN. Only where a pointer hovers, and on a window
+   wider than INDEX_MIN_WIDTH. */
+const INDEX_PINNED_KEY = "view-concept:published-index-pinned";
+const INDEX_MIN_MARGIN = 220, INDEX_MIN_WIDTH = 700; // px
+const INDEX_OPEN_DELAY = 150, INDEX_CLOSE_DELAY = 200; // ms: the pointer crossing the margin opens nothing
+const indexLayer = document.getElementById("index-layer");
+const indexZone = indexLayer.querySelector(".index-zone");
+const indexPanel = document.getElementById("section-index");
+const hover = window.matchMedia("(hover: hover) and (pointer: fine)");
+const sectionIndex = { open: false, pinned: false, timer: 0, frame: 0 };
+try { sectionIndex.pinned = localStorage.getItem(INDEX_PINNED_KEY) === "1"; } catch (e) { /* no storage: not pinned */ }
+
+// The rank of the last of `nodes` whose top is above the line 60px under the window's top; -1 if none.
+const readRank = (nodes) => nodes.reduce((k, n, i) => (n.getBoundingClientRect().top <= 60 ? i : k), -1);
+
+function renderIndex() {
+  indexLayer.hidden = !hover.matches || window.innerWidth < INDEX_MIN_WIDTH;
+  if (indexLayer.hidden) return;
+  const secs = [...document.querySelectorAll(".doc > .sec")];
+  // The margin ends at the widest section's left edge: an HTML section is wider than the text column.
+  const margin = secs.length ? Math.min(...secs.map((s) => s.getBoundingClientRect().left)) - 24 : 0;
+  const left = 8;
+  const width = margin < INDEX_MIN_MARGIN ? 300 : Math.min(margin - left - 8, 340);
+  const shown = sectionIndex.open || sectionIndex.pinned;
+  indexLayer.classList.toggle("shown", shown);
+  indexPanel.classList.toggle("open", shown);
+  indexPanel.style.width = `${width}px`;
+  indexPanel.style.setProperty("--off", `${left + width + 12}px`);
+  if (!shown) return;
+  const cur = Math.max(readRank(secs), 0);
+  const subs = secs[cur] ? [...secs[cur].querySelectorAll(":scope > .body h3")] : [];
+  const sub = readRank(subs);
+  const go = (node) => node.scrollIntoView({ block: "start", behavior: "smooth" });
+  const pin = el("button", { class: `index-pin${sectionIndex.pinned ? " on" : ""}`, title: "Keep the index open",
+                             text: sectionIndex.pinned ? "◉ pinned" : "○ pin" });
+  pin.addEventListener("click", () => setIndexPinned(!sectionIndex.pinned));
+  const scroll = indexPanel.scrollTop;
+  indexPanel.replaceChildren(el("div", { class: "index-head" }, "index", pin), ...secs.flatMap((node, k) => {
+    const h = node.querySelector(":scope > h2");
+    const num = h.querySelector(".num");
+    const title = h.textContent.slice(num ? num.textContent.length : 0).trim();
+    const row = el("div", { class: `index-row${k === cur ? " current" : ""}`, title },
+      el("span", { class: "num", text: num ? num.textContent : "" }), el("span", { text: title }));
+    row.addEventListener("click", () => go(node));
+    return [row, ...(k === cur ? subs.map((s, j) => {
+      const r = el("div", { class: `index-sub${j === sub ? " current" : ""}`, text: s.textContent });
+      r.addEventListener("click", () => go(s));
+      return r;
+    }) : [])];
+  }));
+  indexPanel.scrollTop = scroll;
+}
+function setIndexPinned(on) {
+  sectionIndex.pinned = on;
+  try { localStorage.setItem(INDEX_PINNED_KEY, on ? "1" : "0"); } catch (e) { /* kept for this page only */ }
+  renderIndex();
+}
+function setIndexOpen(on, delay) {
+  clearTimeout(sectionIndex.timer);
+  sectionIndex.timer = setTimeout(() => { sectionIndex.open = on; renderIndex(); }, delay);
+}
+const laterIndex = () => { cancelAnimationFrame(sectionIndex.frame); sectionIndex.frame = requestAnimationFrame(renderIndex); };
+indexZone.addEventListener("mouseenter", () => setIndexOpen(true, INDEX_OPEN_DELAY));
+indexZone.addEventListener("mouseleave", (e) => { if (!indexPanel.contains(e.relatedTarget)) setIndexOpen(false, INDEX_CLOSE_DELAY); });
+indexPanel.addEventListener("mouseenter", () => clearTimeout(sectionIndex.timer));
+indexPanel.addEventListener("mouseleave", (e) => { if (!indexZone.contains(e.relatedTarget)) setIndexOpen(false, INDEX_CLOSE_DELAY); });
+window.addEventListener("scroll", laterIndex, { passive: true });
+window.addEventListener("resize", laterIndex);
+hover.addEventListener("change", laterIndex);
+renderIndex();
+
 // KaTeX loads deferred: it is there once the document is parsed.
 document.addEventListener("DOMContentLoaded", () => {
   const doc = document.querySelector(".doc");
