@@ -92,7 +92,9 @@ a.btn { color: var(--ink); text-decoration: none; text-align: center; }
 
 /* ---- the explanation ---- */
 .doc { padding: 8px 32px 40vh; }
-.doc > * { max-width: 78ch; margin-left: auto; margin-right: auto; }
+/* The text column: 78ch of the 14px section text, as frame.py sets it in an HTML
+   section. The .doc's own ch is the 13px body's, so it is scaled by 14/13. */
+.doc > * { max-width: calc(78ch * 14 / 13); margin-left: auto; margin-right: auto; }
 .empty { margin-top: 20vh; text-align: center; }
 .sec { padding: 8px 0 16px; border-bottom: 1px solid var(--line); }
 /* a block that changed since the last read: a bar in the left margin */

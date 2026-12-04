@@ -7,7 +7,9 @@
 
 /* ---- the explanation ---- */
 .doc { padding: 16px 32px 40vh; }
-.doc > * { max-width: 78ch; margin-left: auto; margin-right: auto; }
+/* The text column: 78ch of the 14px section text, as frame.py sets it in an HTML
+   section. The .doc's own ch is the 13px body's, so it is scaled by 14/13. */
+.doc > * { max-width: calc(78ch * 14 / 13); margin-left: auto; margin-right: auto; }
 .head { padding: 8px 0 12px; border-bottom: 1px solid var(--line); }
 .head h1 { font-size: 18px; line-height: 26px; margin: 8px 0 4px; }
 .published { margin: 0; font-size: 12px; }
