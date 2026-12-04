@@ -4291,7 +4291,13 @@ const sentThreads = () => new Set((state ? state.comments.batches : []).flatMap(
   ...b.comments.map((c) => c.thread), ...(b.answers || []).flatMap((a) => a.threads || [])]).filter(Boolean));
 
 /* The threads without a passage on the page, as chips: a passage of a Markdown section
-   (threadRanges) or one a frame found (placed) takes the chip away. */
+   (threadRanges) or one a frame found (placed) takes the chip away. A box of more than
+   CHIPS_MAX chips shows only its CHIPS_KEPT most recent ones, plus the chip of the open
+   thread, then a « +N » button that shows the others; « less » hides them again. The
+   boxes shown in full are kept in openChipBoxes, so a new render keeps them open. */
+const CHIPS_MAX = 3;
+const CHIPS_KEPT = 2;
+const openChipBoxes = new Set(); // the keys of the chip boxes shown in full
 function renderThreadChips() {
   const placed = new Set(threadRanges.map(([t]) => t.id));
   const chip = (t) => el("button", {
@@ -4299,13 +4305,31 @@ function renderThreadChips() {
     "data-thread": t.id, text: t.id, title: (t.messages[0] || {}).text || "",
     onclick: (e) => { e.stopPropagation(); popThread === t.id ? closePopover() : openPopover(t.id); },
   });
+  const fill = (box, key, threads) => {
+    if (threads.length <= CHIPS_MAX) { box.replaceChildren(...threads.map(chip)); return; }
+    const open = openChipBoxes.has(key);
+    const kept = open ? threads
+      : threads.filter((t, i) => i >= threads.length - CHIPS_KEPT || t.id === popThread);
+    const hidden = threads.length - kept.length;
+    const toggle = el("button", {
+      class: "t-more", text: open ? "less" : `+${hidden}`,
+      title: open ? "Show only the most recent threads" : `Show the ${hidden} other threads`,
+      onclick: (e) => {
+        e.stopPropagation();
+        open ? openChipBoxes.delete(key) : openChipBoxes.add(key);
+        renderThreadChips();
+        positionPopover();
+      },
+    });
+    box.replaceChildren(...kept.map(chip), toggle);
+  };
   document.querySelectorAll(".t-chips[data-section]").forEach((box) =>
-    box.replaceChildren(...threadsState.threads
+    fill(box, `s:${box.dataset.section}`, threadsState.threads
       .filter((t) => t.section === box.dataset.section && !t.question && !placed.has(t.id)
-        && !frames.get(t.section)?.placed?.has(t.id)).map(chip)));
+        && !frames.get(t.section)?.placed?.has(t.id))));
   document.querySelectorAll(".t-chips[data-question]").forEach((box) =>
-    box.replaceChildren(...threadsState.threads.filter((t) => t.question === box.dataset.question).map(chip)));
-  $("#general-threads").replaceChildren(...threadsState.threads.filter((t) => !t.section && !t.question).map(chip));
+    fill(box, `q:${box.dataset.question}`, threadsState.threads.filter((t) => t.question === box.dataset.question)));
+  fill($("#general-threads"), "general", threadsState.threads.filter((t) => !t.section && !t.question));
 }
 
 function threadAt(x, y) {

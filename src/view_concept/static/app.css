@@ -427,11 +427,14 @@ a.cite code { color: var(--info); background: var(--infobg); }
 
 /* ---- side threads: a popover on the passage, chips where there is no passage ---- */
 .flag-text { color: var(--flag); }
-.t-chips { display: inline-flex; gap: 4px; }
+.t-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .t-chip { background: var(--altbg); color: var(--alt); border: 0; padding: 0 6px; font-size: 11px; line-height: 16px; font-weight: normal; }
 @media (hover: hover) { .t-chip:hover { outline: 1px solid var(--alt); } }
 .t-chip.running::after { content: " …"; }
 .t-chip.error { background: var(--flagbg); color: var(--flag); }
+/* « +N » / « less » after the chips of a box with more than CHIPS_MAX threads (app.js). */
+.t-more { background: none; color: var(--alt); border: 1px dashed var(--alt); padding: 0 6px; font-size: 11px; line-height: 14px; font-weight: normal; }
+@media (hover: hover) { .t-more:hover { border-style: solid; } }
 .thread-pop { position: fixed; z-index: 11; width: 440px; max-width: calc(100vw - 16px); background: var(--bg);
               border: 1px solid var(--alt); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 /* Sized by its grip (app.js): the messages take the height the head and foot leave. */
