@@ -87,6 +87,14 @@ def test_build_needs_a_written_section(tmp_path):
         ("https://github.com/Vaillus/explanations.git", "https://vaillus.github.io/explanations/"),
         ("https://github.com/Vaillus/explanations", "https://vaillus.github.io/explanations/"),
         ("git@github.com:Vaillus/vaillus.github.io.git", "https://vaillus.github.io/"),
+        (
+            "git@github-explanations:Vaillus/explanations.git\n",
+            "https://vaillus.github.io/explanations/",
+        ),
+        (
+            "ssh://git@github-explanations/Vaillus/explanations.git",
+            "https://vaillus.github.io/explanations/",
+        ),
     ],
 )
 def test_base_url_from_remote(remote, url):
