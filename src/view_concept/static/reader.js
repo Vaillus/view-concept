@@ -6,7 +6,8 @@
    frameChannel mirror their namesakes in app.js (the session page): change them together.
    They differ only where the published page does: the lexicon is the JSON in #lexicon
    (each entry's term, home section and tip_html), every chart is in sight (no hidden tab),
-   a chart is redrawn when the reader's system switches between light and dark, and a
+   a chart is redrawn when the page switches between light and dark (the reader's system
+   or the theme toggle, which only the published page has), and a
    section's channel requests are answered from the JSON in #params, with no server (a
    request never received before publishing is answered « not received »). */
 
@@ -53,13 +54,41 @@ async function renderMermaid(root) {
   } catch (e) { /* offline: the source stays as a code block */ }
 }
 
-/* A chart is drawn in the colours of the theme it was drawn under: when the system
-   switches, put its source back as a code block and draw it again. */
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+/* A chart is drawn in the colours of the theme it was drawn under: when the page's theme
+   changes (the system's setting, or the theme toggle), put its source back as a code
+   block and draw it again. */
+let chartTheme = document.documentElement.dataset.theme;
+new MutationObserver(() => {
+  if (document.documentElement.dataset.theme === chartTheme) return;
+  chartTheme = document.documentElement.dataset.theme;
   document.querySelectorAll(".mermaid[data-src]").forEach((div) =>
     div.replaceWith(el("pre", {}, el("code", { class: "language-mermaid", text: div.dataset.src }))));
   renderMermaid(document);
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+/* ---------------- the theme toggle ----------------
+   The square in the window's top-right corner switches the page between light (Catppuccin
+   Latte) and dark (Tokyo Night): ☾ while light, ☀ while dark. The choice is remembered in
+   this browser and wins over the system's setting from then on (the script in
+   published.html's head reads it before the stylesheets apply). The section frames follow
+   through postTheme. */
+const THEME_KEY = "view-concept:published-theme";
+const LIGHT = "catppuccin-latte", DARK = "tokyo-night";
+const themeToggle = document.getElementById("theme-toggle");
+function renderThemeToggle() {
+  const dark = document.documentElement.dataset.theme === DARK;
+  themeToggle.textContent = dark ? "☀" : "☾";
+  themeToggle.title = dark ? "Switch to light" : "Switch to dark";
+  themeToggle.setAttribute("aria-label", themeToggle.title);
+}
+themeToggle.addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === DARK ? "light" : "dark";
+  try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* kept for this page only */ }
+  document.documentElement.setAttribute("data-theme", next === "dark" ? DARK : LIGHT);
 });
+new MutationObserver(renderThemeToggle)
+  .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+renderThemeToggle();
 
 const SKIP = "code, pre, .katex, .mermaid, .term, h2";
 

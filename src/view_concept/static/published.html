@@ -5,12 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}}</title>
 <script>
-/* Light or dark from the reader's system setting, following its changes: the fallback
-   of theme.js, without a picker or a stored choice. */
+/* Light or dark before the stylesheets apply, so the page never flashes the other one:
+   the reader's choice from the theme toggle (reader.js) when this browser keeps one,
+   else their system setting, followed as it changes. */
 (function () {
   var dark = window.matchMedia("(prefers-color-scheme: dark)");
   var apply = function () {
-    document.documentElement.setAttribute("data-theme", dark.matches ? "tokyo-night" : "catppuccin-latte");
+    var chosen = null;
+    try { chosen = localStorage.getItem("view-concept:published-theme"); } catch (e) { /* no storage: the system's */ }
+    var isDark = chosen ? chosen === "dark" : dark.matches;
+    document.documentElement.setAttribute("data-theme", isDark ? "tokyo-night" : "catppuccin-latte");
   };
   apply();
   dark.addEventListener("change", apply);
@@ -36,6 +40,7 @@
 <div class="index-zone"><span class="index-hint">index</span></div>
 <nav id="section-index" class="section-index" aria-label="Sections"></nav>
 </div>
+<button id="theme-toggle" class="theme-toggle" type="button"></button>
 <div id="tip" class="tip" hidden></div>
 <script type="application/json" id="lexicon">{{lexicon}}</script>
 <script type="application/json" id="params">{{params}}</script>
